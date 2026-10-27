@@ -6,6 +6,8 @@
 
 > 一块设置面板：决定主 agent 要不要别的 agent 帮忙、准哪几个帮手上场——而且**真的生效**。策略以 `systemPrompt` 段的形式注入，保存即生效。
 
+> **配合 [Our-Free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) 插件使用。** 面板自己不带 provider：它派活派进的就是那个插件开出来的免费车道，出厂默认的每一个帮手都是它名下的模型。展开见 [配合 Our-Free-model 插件使用](#配合-our-free-model-插件使用)。
+
 - **看得见**：一个设置分区，显示状态、通道与帮手名册（含实测首字延迟）。
 - **点得动**：总开关 / 四态模式 / 通道勾选 / 帮手勾选 / 并发上限 / 附加要求，改完点保存。
 - **真的生效**：策略文本是函数，每步重新求值；关闭时注入「本轮不派活」的明确指令。
@@ -18,7 +20,21 @@
 
 分工原则（写死在注入文本里）：简单、机械、自包含、不依赖主会话上下文的活（批量检索、逐项审计、抄改重排、列清单、翻译、格式化、初稿）派给免费车道的帮手；最难、最需要判断、后果在意的部分（架构与关键设计、跨模块推理、正确性与安全判断、分歧裁决、最终交付）留在主 agent。
 
+## 配合 Our-Free-model 插件使用
+
+这块面板不自带模型 provider。它挑的是「车道」和「名册」，而它默认的那条车道是 [**Our-Free-model**](https://github.com/Ebony-Vinyl/dsh-our-free-model)（`dsh-our-free-model`，实测 v2.7.2）。把那个插件装上，免费车道才从一句话变成实存——模型真的在、每个 token 零成本，并带着实测首字延迟出现在本面板的名册里。
+
+已经对上的是这几处：
+
+- **名册默认 peer 就是 `our-free-model`。** `peer` 出厂值 `'our-free-model'`，出厂默认的每一条 `helpers` 都带这个 provider 前缀——`our-free-model:nemotron-3-ultra-free`、`our-free-model:ling-3.0-flash-fin-free` 等等。没装插件时这些键指向本机没有的 provider；装上就对应到真模型。
+- **内置参考名册就是那个插件的模型列表**——11 行 `our-free-model` 快照，标签「内置参考」，保证面板第一次打开不空。
+- **但这里没有硬依赖。** 没有哪个 provider 是必须的：`peer` 只决定参考名册挂在谁名下，provider 缺席少的是标签，不是功能。换任何别的 provider 走同一套——把 `helpers` 指过去，注入的策略跟着走。
+
+安装顺序：先装 Our-Free-model（让 `/models` 里先有免费车道），再装本插件，最后重启一次 `dsh` 让两个 bundle 都加载。顺序反过来面板照样打开，只是在车道到位之前，名册里的键指向一个本机没有的 provider。
+
 ## 安装
+
+> 要派进免费车道：先装 [Our-Free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) 再装本插件——见 [配合 Our-Free-model 插件使用](#配合-our-free-model-插件使用)。
 
 插件目录：本仓库在本机的克隆（`<repo-path>`）。两条路：
 

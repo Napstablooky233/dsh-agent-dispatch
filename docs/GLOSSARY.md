@@ -9,6 +9,7 @@
 | DeepSeek Harness（首次出现）／DSH | DeepSeek Harness (first mention) / DSH | Product name. First occurrence writes full name, then DSH; CLI tool written as `dsh` (lowercase, backticks) |
 | 帮手调度台 | Agent Dispatch (helper dispatch) | Plugin name and document title; the package is `dsh-agent-dispatch` and the settings section is written as "帮手调度" |
 | 免费车道 | free lane | Zero-cost lane. Do not write "免费通道" |
+| Our-Free-model 插件 | Our-Free-model plugin | Product name, never translated. The plugin that provides the free lane: package `dsh-our-free-model`, repository `Ebony-Vinyl/dsh-our-free-model`, provider name `our-free-model` (verbatim in backticks) |
 | 付费车道 | paid lane | Lane where the main agent runs |
 | 宿主 | host | DSH runtime. Do not write "系统" |
 | 宿主半身 / 浏览器半身 | host half / browser half | The two halves of the plugin. Do not write host body / browser body |

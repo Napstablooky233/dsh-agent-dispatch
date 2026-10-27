@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **The Our-Free-model pairing is stated up front.** Both READMEs open with a one-line notice and carry a 「配合 Our-Free-model 插件使用」 / "Pairs with the Our-Free-model plugin" section: this panel ships no provider, its factory-default roster and `peer` are `our-free-model`, and the plugin that supplies that lane is `dsh-our-free-model` (measured at v2.7.2). Install order is written down (lane first, this plugin second, one `dsh` restart), and the section says outright that no provider is a hard dependency. `docs/GLOSSARY.md` gains the product name as a proper noun, and `package.json` keywords gain `our-free-model` so the pairing is discoverable from the package index too.
+
 ## [0.4.0] - 2026-10-15
 
 ### Added

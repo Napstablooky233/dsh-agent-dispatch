@@ -6,6 +6,8 @@
 
 > One settings pane: decide whether the main agent gets help, which helpers play — and it **actually works**. Policy is injected as a `systemPrompt` section; save and it takes effect.
 
+> **Pairs with [Our-Free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model).** This panel ships no provider of its own: it dispatches into the free lane that plugin exposes, and every factory-default helper is one of its models. Details in [Pairs with the Our-Free-model plugin](#pairs-with-the-our-free-model-plugin).
+
 - **Visible**: one settings section showing status, channels, and helper roster (with measured TTFT).
 - **Actionable**: master switch / four-mode selector / channel checkboxes / helper checkboxes / concurrency limit / extra notes — change and save.
 - **Actually effective**: policy text is a function, re-evaluated every step; when disabled it injects an explicit "no dispatch this turn" instruction.
@@ -18,7 +20,21 @@ The main agent resends the full context (system prompt + history) every step, bi
 
 Division of labor (hard-coded in injected text): simple, mechanical, self-contained work that does not depend on main-session context (bulk retrieval, item-by-item audit, copy-edit-reorder, list making, translation, formatting, first drafts) goes to free-lane helpers; the hardest, most judgment-heavy, consequence-sensitive parts (architecture and key design, cross-module reasoning, correctness and safety judgments, dispute resolution, final delivery) stay with the main agent.
 
+## Pairs with the Our-Free-model plugin
+
+This panel ships no model provider. It picks a lane and a roster, and the lane it assumes is [**Our-Free-model**](https://github.com/Ebony-Vinyl/dsh-our-free-model) (`dsh-our-free-model`, measured at v2.7.2). Install that plugin and the free lane stops being a slogan: the models exist, cost nothing per token, and show up in this panel's roster with a measured TTFT.
+
+What is already wired together:
+
+- **The roster peer defaults to `our-free-model`.** `peer` is `'our-free-model'` out of the box, and every factory-default `helpers` entry carries that provider prefix — `our-free-model:nemotron-3-ultra-free`, `our-free-model:ling-3.0-flash-fin-free`, and so on. Without the plugin those keys point at a provider the machine does not have; with it they resolve to live models.
+- **The built-in reference roster is that plugin's model list** — an 11-row `our-free-model` snapshot tagged "built-in", so the panel is never empty on first open.
+- **Nothing here is a hard dependency.** No provider is required: `peer` only decides whose name the reference roster sits under, and an absent provider removes labels, not features. Any other provider works the same way — point `helpers` at it and the injected policy follows.
+
+Install order: Our-Free-model first (so the free lane exists in `/models`), then this plugin, then restart `dsh` once so both bundles load. Reverse the order and the panel still opens; it just shows keys pointing at an absent provider until the lane is there.
+
 ## Install
+
+> Dispatching to the free lane: install [Our-Free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) before this plugin — see [Pairs with the Our-Free-model plugin](#pairs-with-the-our-free-model-plugin).
 
 Plugin directory: your local clone of this repo (`<repo-path>`). Two ways:
 
