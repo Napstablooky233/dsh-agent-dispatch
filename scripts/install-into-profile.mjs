@@ -14,13 +14,14 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const args = new Set(process.argv.slice(2))
 const APPLY = args.has('--apply')
 const REVERT = args.has('--revert')
 
 const PACKAGE_NAME = 'dsh-agent-dispatch'
-const SELF_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..')
+const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const dshHome = process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh')
 const profile = process.env.DSH_PROFILE?.trim() || 'web'
