@@ -31,7 +31,7 @@ Target path: `awesome-dsh-plugin/awesome-dsh-plugin` repository, at `data/plugin
 | Requirement | This Plugin |
 | --- | --- |
 | Repository root `package.json` declares `dsh.bundle` (declaring `dsh.client` alone does **not** count as installable) | Met: `dsh.bundle.patch: ./cordis.patch.yml`, and `cordis.patch.yml` exists at the repository root |
-| Repository exists for at least **1 day** | Pending: first push on 2026-09-28 (UTC); passes the age check only after 24 hours |
+| Repository exists for at least **1 day** | Met: first push on 2026-09-28 (UTC); the 24-hour age check has passed |
 | Repository has the `dsh-plugin` topic | Met: added `agent` `deepseek-harness` `dsh` `dsh-plugin` `workflow` |
 | `category` value comes from the official set | Met: `workflow` (options: agi ui usage theme model identity session memory tools wsl browser vision voice docs skill workflow git notify dev security remote market fun) |
 | Do **not** include an `npm:` field in the yml | Met: not present — including it would be rejected by validation |

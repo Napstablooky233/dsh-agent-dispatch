@@ -45,7 +45,7 @@ It is plain JavaScript with no build step and no runtime dependencies. Both halv
 3. `links` — every relative Markdown link and image target resolves
 4. `test` — pure function self-tests
 5. `smoke` — the real `apply()` under a fake cordis context
-6. `smoke:client` — the panel rendered three times against real `/summary` data
+6. `smoke:client` — the panel rendered against real `/summary` data, plus real save/reset flows through the host routes
 
 ## Do not
 
