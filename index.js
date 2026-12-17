@@ -291,9 +291,6 @@ export function apply(ctx, config) {
 
   // ── Browser-facing HTTP API ───────────────────────────────────────────────────────
   const handler = async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
-    const route = url.pathname.slice(API_PREFIX.length).replace(/\/+$/, '') || '/'
-    const method = String(req.method ?? 'GET').toUpperCase()
     const send = (status, payload) => {
       const body = JSON.stringify(payload)
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -301,6 +298,9 @@ export function apply(ctx, config) {
     }
     if (!isLoopbackRequest(req)) return send(403, { error: 'forbidden' })
     try {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const route = url.pathname.slice(API_PREFIX.length).replace(/\/+$/, '') || '/'
+      const method = String(req.method ?? 'GET').toUpperCase()
       if (method === 'GET' && (route === '/summary' || route === '/health')) {
         if (route === '/health') return send(200, health())
         await refreshLlm()
@@ -333,34 +333,63 @@ export function apply(ctx, config) {
   }
 
   if (typeof ctx.inject === 'function') {
-    // Idempotent: it may run again (cordis re-enters when a service is replaced).
-    let mounted = false
+    // Re-entrant: cordis re-runs the injection when a service is replaced; each run registers on the
+    // current service and its effect disposer unregisters from that same instance.
+    let activeServer
     ctx.inject(['webServer'], scoped => {
-      if (mounted) return
-      mounted = true
-      services.webServer = true
       const server = scoped.webServer
-      scoped.effect(() => server.register({ kind: 'prefix', path: API_PREFIX, handler }), 'agent-dispatch: api routes')
-      logger.info?.(`agent-dispatch: 面板 API 挂在 ${API_PREFIX}`)
+      scoped.effect(() => {
+        activeServer = server
+        const dispose = server.register({ kind: 'prefix', path: API_PREFIX, handler })
+        services.webServer = true
+        logger.info?.(`agent-dispatch: 面板 API 挂在 ${API_PREFIX}`)
+        return () => {
+          if (activeServer === server) {
+            activeServer = undefined
+            services.webServer = false
+          }
+          if (typeof dispose === 'function') dispose()
+        }
+      }, 'agent-dispatch: api routes')
     })
 
     // systemPrompt section: rendered from the current config on every step, so a toggle takes effect at once.
+    let activePrompt
     ctx.inject(['systemPrompt'], scoped => {
-      services.systemPrompt = true
-      scoped.effect(() => scoped.systemPrompt.section({
-        name: 'agent-dispatch:policy',
-        order: 180,
-        text: policyText,
-      }), 'agent-dispatch: policy section')
-      logger.info?.(`agent-dispatch: 策略已注入（${current.enabled === false ? '关闭' : current.mode}·${summary().stats.armed} 个帮手）`)
+      const prompt = scoped.systemPrompt
+      scoped.effect(() => {
+        activePrompt = prompt
+        const dispose = prompt.section({
+          name: 'agent-dispatch:policy',
+          order: 180,
+          text: policyText,
+        })
+        services.systemPrompt = true
+        logger.info?.(`agent-dispatch: 策略已注入（${current.enabled === false ? '关闭' : current.mode}·${summary().stats.armed} 个帮手）`)
+        return () => {
+          if (activePrompt === prompt) {
+            activePrompt = undefined
+            services.systemPrompt = false
+          }
+          if (typeof dispose === 'function') dispose()
+        }
+      }, 'agent-dispatch: policy section')
     })
 
     // llm service: wired only to learn which provider/model the host has (optional).
     ctx.inject(['llm'], scoped => {
-      services.llm = true
-      llmService = scoped.llm
-      scoped.effect(() => () => { llmService = undefined; services.llm = false }, 'agent-dispatch: llm observer')
-      void rescan()
+      const service = scoped.llm
+      scoped.effect(() => {
+        services.llm = true
+        llmService = service
+        void rescan()
+        return () => {
+          if (llmService === service) {
+            llmService = undefined
+            services.llm = false
+          }
+        }
+      }, 'agent-dispatch: llm observer')
     })
   } else {
     // Minimal composition without a nested fiber: try to attach directly (a failure only drops one feature).
@@ -390,7 +419,8 @@ function modeRule(mode, config) {
     return '先问我模式：把你扫出来的分工方案（哪几块、几个帮手、各做什么）主动说给用户听，等一句同意再派——给出具体的块，用户才好点头；不要退回成「要不要派帮手」这种空问题。'
   }
   if (mode === 'proactive') {
-    const above = Math.max(1, Math.min(3, Number(config.maxHelpers ?? DEFAULT_CONFIG.maxHelpers)))
+    const maxHelpers = clampInt(config.maxHelpers, 1, 8, DEFAULT_CONFIG.maxHelpers)
+    const above = Math.max(1, Math.min(3, maxHelpers))
     return `主动派模式：低风险机械活（只读检索、多份调研、逐项审计、抄改重排、翻译、格式化、初稿）够格就直接派，一边派一边一句话报备，不等回复；高成本动作先问一句再动手——建 Agent Teams、召唤 Agency 专家、走非免费车道、写/删/提交/发布、或一次铺开超过 ${above} 个帮手。`
   }
   return '直接派模式：满足上面的条件就直接派，不必先问。'
@@ -422,19 +452,29 @@ function renderPolicy(config, roster) {
   const usable = armed.filter(row => row.state !== 'unavailable' && row.state !== 'region-blocked')
   const primary = pickPrimary(config, armed, usable)
   const enabledChannels = CHANNELS.filter(channel => config.channels?.[channel.id] === true)
+  const noChannels = enabledChannels.length === 0
   const teamsArmed = config.channels?.teams === true
-  const plan = config.plan ?? DEFAULT_CONFIG.plan
-  const failover = config.failover ?? DEFAULT_CONFIG.failover
-  const drive = config.drive ?? DEFAULT_CONFIG.drive
+  const plan = { ...DEFAULT_CONFIG.plan, ...(config.plan && typeof config.plan === 'object' ? config.plan : {}) }
+  const failover = { ...DEFAULT_CONFIG.failover, ...(config.failover && typeof config.failover === 'object' ? config.failover : {}) }
+  const drive = { ...DEFAULT_CONFIG.drive, ...(config.drive && typeof config.drive === 'object' ? config.drive : {}) }
   const driveOn = drive.enabled !== false
-  const maxHelpers = Math.max(1, Math.min(8, Number(config.maxHelpers ?? DEFAULT_CONFIG.maxHelpers)))
+  // renderPolicy is also called by tests / previews with raw config objects: never print NaN or decimals.
+  const maxHelpers = clampInt(config.maxHelpers, 1, 8, DEFAULT_CONFIG.maxHelpers)
+  const minSteps = clampInt(config.minSteps, 1, 20, DEFAULT_CONFIG.minSteps)
+  const minBlocks = clampInt(plan.minBlocks, 2, 8, DEFAULT_CONFIG.plan.minBlocks)
+  const waitSteps = clampInt(failover.waitSteps, 1, 50, DEFAULT_CONFIG.failover.waitSteps)
+  const maxRetry = clampCount(failover.maxRetry, 0, 3, DEFAULT_CONFIG.failover.maxRetry)
   const autoTeam = teamsArmed && plan.enabled === true && plan.autoTeam === true
 
   const lines = []
   lines.push(`【帮手调度台 · 已开启｜模式：${MODE_LABEL[mode] ?? mode}】`)
-  lines.push('默认姿态：主动分工，不等用户点名——用户不主动安排才是常态。每轮开工第一件事就是扫一眼「这活里有没有能拆出去的独立块」，扫到够格的就按本模式的节奏处理（见下面「派活规则」里那条模式规则），扫不到就自己干。别把「要不要派帮手」这种空问题丢回给用户：主动是给出方案，不是抛出问题。')
-  lines.push('分工原则：免费车道的帮手承担「简单、机械、自包含、不依赖主会话上下文」的活（批量检索、逐项审计、抄改重排、列清单、翻译、格式化、初稿）；你（主 agent，付费车道）只保留最复杂、最难、最需要判断并在意后果的部分——架构与关键设计、跨模块推理、正确性与安全判断、分歧裁决、用户要的最终交付。简单的活优先派出去，难的活自己做。')
-  if (enabledChannels.length > 0) {
+  lines.push(noChannels
+    ? '默认姿态：本轮没有勾选任何帮手通道，不派活；但仍要主动工作，不等用户点名——每轮开工第一件事照常扫一眼「这活里有没有能拆出去的独立块」，只是本轮扫到也只记下方案，全部由你（主 agent）自己完成。'
+    : '默认姿态：主动分工，不等用户点名——用户不主动安排才是常态。每轮开工第一件事就是扫一眼「这活里有没有能拆出去的独立块」，扫到够格的就按本模式的节奏处理（见下面「派活规则」里那条模式规则），扫不到就自己干。别把「要不要派帮手」这种空问题丢回给用户：主动是给出方案，不是抛出问题。')
+  lines.push(noChannels
+    ? '分工原则（仅作了解，本轮无通道不启用）：免费车道的帮手承担「简单、机械、自包含、不依赖主会话上下文」的活（批量检索、逐项审计、抄改重排、列清单、翻译、格式化、初稿）；你（主 agent，付费车道）只保留最复杂、最难、最需要判断并在意后果的部分——架构与关键设计、跨模块推理、正确性与安全判断、分歧裁决、用户要的最终交付。本轮这些活全部由你自己完成；等用户在面板勾选通道后再按此分工。'
+    : '分工原则：免费车道的帮手承担「简单、机械、自包含、不依赖主会话上下文」的活（批量检索、逐项审计、抄改重排、列清单、翻译、格式化、初稿）；你（主 agent，付费车道）只保留最复杂、最难、最需要判断并在意后果的部分——架构与关键设计、跨模块推理、正确性与安全判断、分歧裁决、用户要的最终交付。简单的活优先派出去，难的活自己做。')
+  if (!noChannels) {
     lines.push('执行顺序：完成定位任务所需的最少读取后，先分工再深挖；不要把整批文件读完、方案想完、初稿写完后才补派。进入新阶段或发现新的独立块时再判断一次，不是只在开头想一次。')
     lines.push('单块也值得派：一个帮手拿走一份独立材料，你推进主线就已成立；不必凑够两个帮手，也不必等到值得建队。先走已开启、成本最低且支持目标模型的通道，建队门槛不是普通派活门槛；无匹配工具或可用模型时自己推进，不空等。')
     lines.push(mode === 'ask'
@@ -442,7 +482,7 @@ function renderPolicy(config, roster) {
       : '本轮落实：发现合适且符合本模式成本边界的独立块，就在展开主线前实际调用派活工具；口头说「可以分工」不算派活。「我自己也会」「看着简单」「省一次调用」都不是包揽整批工作的理由。')
   }
 
-  if (enabledChannels.length === 0) {
+  if (noChannels) {
     lines.push('当前没有勾选任何帮手通道 —— 也就是说这轮不允许派活（面板里勾选通道后才算数）。')
   } else {
     lines.push('')
@@ -453,7 +493,9 @@ function renderPolicy(config, roster) {
   }
 
   lines.push('')
-  if (armed.length === 0) {
+  if (noChannels) {
+    lines.push('当前没有勾选任何帮手通道：本轮不列帮手模型与调用形参，所有工作由你（主 agent）自己完成。')
+  } else if (armed.length === 0) {
     lines.push('当前没有勾选任何帮手模型 —— 请求里带 provider/model 时必须留空或沿用主车道，不要自行挑一个模型顶上。')
   } else {
     lines.push(`勾选可用的帮手模型（按实测首字延迟排序；标注说明见行尾）。注意：这只是探测快照——「可用」只代表探测那一刻能调用，不代表模型没有被弃用或限流；真调用失败就${failover.enabled === true ? '按下面「卡住就换人」换模型' : '换个模型'}，不要继续往同一个模型上派：`)
@@ -470,21 +512,23 @@ function renderPolicy(config, roster) {
 
   // ── Pre-flight estimate: decide *before* starting whether this can be handed out at all ──
   lines.push('')
-  if (plan.enabled === true) {
+  if (noChannels) {
+    lines.push('动工前预估本轮不适用：当前没有勾选任何帮手通道，不评估能否派活、不输出分工方案，直接按主流程自己完成。')
+  } else if (plan.enabled === true) {
     lines.push('动工前预估（每轮开工的第一件事，一句话就够，别写成清单）：')
     lines.push('- 三问：逐块判断能否独立交付、能否写成自包含 prompt、能否用明确验收口径核对；不要求所有子件都适合派活。')
-    lines.push(`- 顺手就该派的信号（看到任意一条就更该往「派」的方向想）：用户给的是一个大目标、底下含多个子件；出现「分别 / 各 / 逐一 / 批量 / 对比 N 个」；要读多份文件或查多个来源；重复的格式化 / 翻译 / 抄改 / 列清单；某一块预计超过 ${config.minSteps} 步但能切成自包含的小块；派出去的那段时间你能先干别的。`)
+    lines.push(`- 顺手就该派的信号（看到任意一条就更该往「派」的方向想）：用户给的是一个大目标、底下含多个子件；出现「分别 / 各 / 逐一 / 批量 / 对比 N 个」；要读多份文件或查多个来源；重复的格式化 / 翻译 / 抄改 / 列清单；某一块预计超过 ${minSteps} 步但能切成自包含的小块；派出去的那段时间你能先干别的。`)
     lines.push('- 对一个块三问都是「是」→ 值得派；剩余设计与裁决留给主 agent，不因另一块需要判断而包办整份任务，也不要为了派而派或硬拆。')
     if (autoTeam) {
       const tail = mode === 'auto'
         ? '，不必等用户本轮再提一次。'
         : `；建队属于高成本动作，${MODE_LABEL[mode]}模式下先问用户一句再动手。`
-      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖且确需共享任务板时，按模式用 subagent 创建队友并建共享任务（见下面「Agent Teams 协作」）${tail}`)
+      lines.push(`- 拆出 ≥ ${minBlocks} 块互不依赖且确需共享任务板时，按模式用 subagent 创建队友并建共享任务（见下面「Agent Teams 协作」）${tail}`)
       lines.push('- 建队确认只阻塞建队：可独立处理的低风险块先走已开启的轻量通道，仍按本模式的确认边界执行，不等建队。')
     } else if (teamsArmed) {
-      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖的活时可以建队，但本轮没开「预估通过就直接建队」，仍需用户明确要求才组建团队（用 subagent 创建队友 + 共享任务板）。`)
+      lines.push(`- 拆出 ≥ ${minBlocks} 块互不依赖的活时可以建队，但本轮没开「预估通过就直接建队」，仍需用户明确要求才组建团队（用 subagent 创建队友 + 共享任务板）。`)
     } else {
-      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖的活时，用上面已勾选的通道并行；本轮 Agent Teams 未授权，不要创建队友或共享任务。`)
+      lines.push(`- 拆出 ≥ ${minBlocks} 块互不依赖的活时，用上面已勾选的通道并行；本轮 Agent Teams 未授权，不要创建队友或共享任务。`)
     }
     lines.push('- 预估只占一句话：估完立刻动工，不要为它写清单或反复权衡。')
   } else {
@@ -502,12 +546,16 @@ function renderPolicy(config, roster) {
     lines.push(`- 分派：新建的任务默认无人认领。你可以用 team_task_update({ task_id, expected_revision, action: 'reassign', owner: '<队友名>' }) 直接分派（owner 用 subagent / list_agents 返回的成员名）；先读最新 revision 再改。`)
     lines.push('- 必须通知：任务板变动不会唤醒空闲队友——建完、改派或改依赖之后，立刻 send_message({ agent, message }) 告诉负责人去认领或开工；不要用 wait_agent 干等一个没收到通知的人。')
     lines.push('- 推进：你自己继续做不依赖的块；需要等队友时用 wait_agent 收完成通知，不轮询；队友的完成通知与任务板状态要核对后再落最终交付。')
-    lines.push('- 队友主动性：先 team_task_list 查就绪且无主的任务（unowned: true, ready: true），用最新 revision 调 team_task_update action: \'claim\' 认领后再干；完成后先自测再 action: \'complete\'；发现新的独立子块可以自己 team_task_create 并在消息里告知主 agent。')
+    if (driveOn && drive.claimTasks !== false) {
+      lines.push('- 队友主动性：先 team_task_list 查就绪且无主的任务（unowned: true, ready: true），用最新 revision 调 team_task_update action: \'claim\' 认领后再干；完成后先自测再 action: \'complete\'；发现新的独立子块可以自己 team_task_create 并在消息里告知主 agent。')
+    }
   }
 
   // ── Stall failover: a helper that stops producing gets its work moved, then falls back ──
   lines.push('')
-  if (failover.enabled === true) {
+  if (noChannels) {
+    lines.push('超时改派本轮不适用：当前没有勾选任何帮手通道，没有可改派或可接手的帮手；遇到卡点自己换路完成，不要尝试改派或等待其它 agent。')
+  } else if (failover.enabled === true) {
     const observe = teamsArmed ? '看任务板与成员：team_task_list / list_agents 看它是否还在动' : 'list_agents 看它是否还在动'
     const routeHint = `先用 list_subagent_models 查可用路由`
     const handover = teamsArmed
@@ -516,12 +564,12 @@ function renderPolicy(config, roster) {
         ? `interrupt_agent 掐掉卡住的，${routeHint}，再用 subagent 把这块活重开给另一个已勾选的帮手（换掉 provider/model 路由形参就能换模型/上游）`
         : '换一个已勾选的帮手把这块活重开（先换 model，再换人）')
     lines.push('卡住就换人（本轮要求）：')
-    lines.push(`- 判定卡住：这个活你已经推进/等待了 ${failover.waitSteps} 步，帮手仍然没有任何产出（没有新消息、没有任务进展、没有文件变更）。不要继续干等。`)
+    lines.push(`- 判定卡住：这个活你已经推进/等待了 ${waitSteps} 步，帮手仍然没有任何产出（没有新消息、没有任务进展、没有文件变更）。不要继续干等。`)
     lines.push('- 别急着判卡住：明确是长调研的先发一条 send_message 问一句、等一次回复；还是没动静再按卡住处理。')
     lines.push('- 换人先换模型：优先换模型/换上游，同一个模型换个成员没有意义——实证卡住的根因在上游或模型本身（上游过载、模型被弃用或触发限流），换成员修不好它；只有模型层面也换不动时才换成员。')
-    if (failover.maxRetry > 0) {
-      lines.push(`- 处置顺序：① ${observe}；② ${handover}；③ 同一个活最多改派 ${failover.maxRetry} 次。`)
-      lines.push(`- 改派 ${failover.maxRetry} 次仍无产出、或已没有可用帮手 → ${fallbackLine(failover.fallback)}。`)
+    if (maxRetry > 0) {
+      lines.push(`- 处置顺序：① ${observe}；② ${handover}；③ 同一个活最多改派 ${maxRetry} 次。`)
+      lines.push(`- 改派 ${maxRetry} 次仍无产出、或已没有可用帮手 → ${fallbackLine(failover.fallback)}。`)
     } else {
       lines.push(`- 处置顺序：① ${observe}；② ${handover}；③ 本轮不重试，一次没成直接走兜底。`)
       lines.push(`- 走兜底：${fallbackLine(failover.fallback)}。`)
@@ -535,47 +583,75 @@ function renderPolicy(config, roster) {
   lines.push('')
   const primaryHint = primary ? `，优先用默认主力 ${primary}` : ''
   const rules = []
-  rules.push('先判断「这件事难不难」：一句话能说清、答案不依赖你的上下文、做错也能一眼看出来的活 → 默认派给免费帮手；只有当你确实是把它做完成本最低的人时，才自己动手。')
-  rules.push('只有「能写成一段自包含 prompt」「不依赖主会话上下文」「产出是一份独立材料」的任务才派出去；一体化设计、关键判断、最终交付由你自己完成。')
-  rules.push(`一次最多同时派 ${config.maxHelpers} 个帮手${primaryHint}；同一批任务请在一条消息里一起发出。`)
-  if (config.longTaskOnly === true) {
-    rules.push(`本任务预计超过 ${config.minSteps} 步、或已有合格独立块时，就按模式派出，不再只是考虑；步数按开工前预估，不要先累计执行步数。一句能答完的短任务不要派。`)
+  if (noChannels) {
+    rules.push('本轮没有勾选任何帮手通道：不调用 workflow、subagent、Agent Teams 或 Agency 专家，不派活、不写帮手 prompt；全部工作由你（主 agent）自己完成。需要派活时由用户先在面板勾选通道。')
+    rules.push('上面的分工原则、模式标签与主动性协议只在用户勾选通道后才生效；本轮不要按它们主动派出任何帮手。')
+  } else {
+    rules.push('先判断「这件事难不难」：一句话能说清、答案不依赖你的上下文、做错也能一眼看出来的活 → 默认派给免费帮手；只有当你确实是把它做完成本最低的人时，才自己动手。')
+    rules.push('只有「能写成一段自包含 prompt」「不依赖主会话上下文」「产出是一份独立材料」的任务才派出去；一体化设计、关键判断、最终交付由你自己完成。')
+    rules.push(`一次最多同时派 ${maxHelpers} 个帮手${primaryHint}；同一批任务请在一条消息里一起发出。`)
+    if (config.longTaskOnly === true) {
+      rules.push(`本任务预计超过 ${minSteps} 步、或已有合格独立块时，就按模式派出，不再只是考虑；步数按开工前预估，不要先累计执行步数。一句能答完的短任务不要派。`)
+    }
+    rules.push(modeRule(mode, config))
+    rules.push('帮手的 prompt 必须自包含：至少写清目标、输入资料路径、约束、验收口径与输出格式（它们看不到你的对话历史）；开启主动性协议时再附「主动性授权」。')
+    rules.push('帮手给的是材料不是事实：收到后你自己核对，再从主会话落最终交付。')
+    rules.push('免费车道可能限流或按地区放行，失败就自己接手，同一个帮手不要重试超过一次。')
+    rules.push('省 token 的机理：你每往前一步都要重发完整上下文（按 cacheMiss 计费），而帮手各自独立上下文、且免费车道输入输出零成本——所以「把简单活挪出去」通常比自己接完更省；但核对与拍板那一步永远留在你这里。')
+    rules.push('反模式（别再犯）：等用户开口才派；把「要不要派帮手」当问题问回去；为了显得积极而硬拆、硬凑并行；同一块活重复派给两个帮手；把拍板环节也派出去。')
   }
-  rules.push(modeRule(mode, config))
-  rules.push('帮手的 prompt 必须自包含：至少写清目标、输入资料路径、约束、验收口径与输出格式（它们看不到你的对话历史）；开启主动性协议时再附「主动性授权」。')
-  rules.push('帮手给的是材料不是事实：收到后你自己核对，再从主会话落最终交付。')
-  rules.push('免费车道可能限流或按地区放行，失败就自己接手，同一个帮手不要重试超过一次。')
-  rules.push('省 token 的机理：你每往前一步都要重发完整上下文（按 cacheMiss 计费），而帮手各自独立上下文、且免费车道输入输出零成本——所以「把简单活挪出去」通常比自己接完更省；但核对与拍板那一步永远留在你这里。')
-  rules.push('反模式（别再犯）：等用户开口才派；把「要不要派帮手」当问题问回去；为了显得积极而硬拆、硬凑并行；同一块活重复派给两个帮手；把拍板环节也派出去。')
   lines.push('派活规则：')
   rules.forEach((rule, index) => { lines.push(`${index + 1}. ${rule}`) })
 
   // ── Initiative protocol: push the lead to dispatch first, and charter helpers to act on their own ──
   if (driveOn) {
-    const floor = Math.max(1, Math.min(maxHelpers, Number(drive.minParallel ?? DEFAULT_CONFIG.drive.minParallel)))
     lines.push('')
-    lines.push('主动性协议（对主 agent 的加力，优先级高于前面较温和的措辞）：')
-    lines.push('- 先派后读：收到任务后的第一批动作 = 把本轮最明显的一个独立块实际派出去（subagent / workflow 帮手调用），并在同一批里开始自己的定位读取；不要先把材料读完、方案想完才决定派不派。')
-    lines.push('- 默认倾向是「派」：能拆出合格块就实际发起派活（或在 workflow 脚本里扇出）并一句话报备；没派活就继续自己干时，必须能指出是哪一条硬条件不满足（无已勾选通道、无可用模型、整个任务一次答完、全是必须你亲自做的一体化判断）。「我自己也会做」「看着简单」「省一次调用」都不是理由。')
-    lines.push(`- 首轮并行有下限：可拆出 N 块互不依赖的合格块时，第一条派活消息里要实际发出至少 ${floor} 块（取 N、并行下限 ${floor}、并发上限 ${maxHelpers} 与当前模式成本边界的最小值；subagent 就同时发多个调用，workflow 就在脚本里一次扇出）；ask 模式以用户同意为前提，不突破模式边界。`)
-    lines.push('- 派完不停工：帮手在后台跑时立刻推进自己的那一块（最难的判断与主线整合），不要空转等结果；阶段切换、发现新独立块、或手头活预计还要超过门槛步数时，再扫一次分工。')
-    lines.push('- 收工前自问：有没有哪一块本来可以派却自己包办了；有，就现在派掉，或把不派的具体理由写进结果。')
-    lines.push('')
-    lines.push('派活 prompt 模板（必须自包含并带授权，顺序可换）：目标（交付什么）/ 输入（文件路径、范围、只读或可写）/ 约束（风格、工具、禁止事项）/ 验收口径（怎样算完成、要跑哪些检查）/ 输出格式（主 agent 直接能用的形式）/ 主动性授权（见下）。')
-    lines.push('')
-    lines.push('子智能体主动性（你若是被派活的帮手，同样遵守本段；主 agent 派活时要把这些写进 prompt 授权）：')
-    lines.push('- 接手就负责到底：交付的是可直接使用的成品或核验过的材料，不是最低限度的半成品；不要把能自己查清的问题原样丢回给主 agent。')
-    lines.push('- 自己补全上下文：先读 prompt 指明的文件、跑必要命令；在交付范围内自行拍板常规实现细节，只有真正改变目标、范围或成本边界时才回报询问。')
-    lines.push('- 自己验收：交付前对照验收口径自测（跑相关检查、逐项核对），回报「做了什么、证据/命令输出、未解决项或风险」。')
-    if (drive.selfRecruit !== false) {
-      lines.push('- 可自主再派活：遇到相邻的独立子块，小的自己顺手做；成块的独立活，若你的工具和权限允许，可自己再用 subagent / subagent_fork 开下一层帮手（命名带上层路径，如 lead/reviewer/checker），接手方必须拿到自包含 prompt 与验收口径；没有工具或授权就在结果里写明建议，由主 agent 派。')
+    if (noChannels) {
+      // No channel is checked: do not push the lead (or helper charters) to dispatch anyway.
+      lines.push('主动性协议本轮不适用：当前没有勾选任何帮手通道，这轮不派出任何帮手，也不向帮手写授权；先按主流程由你（主 agent）自己完成。需要派活时由用户先在面板勾选通道。')
     } else {
-      lines.push('- 不要外派：主 agent 未授权你继续派活；遇到相邻的独立子块在结果里列出并建议主 agent 派。')
+      const floor = Math.max(1, Math.min(maxHelpers, clampInt(drive.minParallel, 1, 8, DEFAULT_CONFIG.drive.minParallel)))
+      const callParts = []
+      if (config.channels?.subagent === true) callParts.push('subagent / subagent_fork')
+      if (config.channels?.workflow === true) callParts.push('workflow 脚本里的 agent() 扇出')
+      if (teamsArmed) callParts.push('subagent 组队')
+      if (config.channels?.experts === true) callParts.push('summon_expert / summon_experts')
+      const callHint = callParts.join('、')
+      const waveParts = []
+      if (config.channels?.subagent === true || teamsArmed) waveParts.push('subagent 就同时发多个调用')
+      if (config.channels?.workflow === true) waveParts.push('workflow 就在脚本里一次扇出')
+      if (config.channels?.experts === true) waveParts.push('experts 就召唤多个专家')
+      const waveHint = waveParts.length > 0 ? `；${waveParts.join('，')}` : '；按已勾选通道的并行方式一次发出'
+      const isAsk = mode === 'ask'
+      lines.push('主动性协议（对主 agent 的加力，优先级高于前面较温和的措辞）：')
+      lines.push(isAsk
+        ? `- 先派后读（先问我模式下的等价形式：先问后派、同意后先派再读）：收到任务后的第一批动作 = 把本轮最明显的一个独立块拟成具体分工方案（哪几块、几个帮手、各做什么）先交给用户并等一句同意；用户同意覆盖该块后，在展开主线前实际派出去（${callHint}），并在同一批里开始自己的定位读取；不要先把材料读完、方案想完才决定派不派，也不要在未获同意时先派后问。`
+        : `- 先派后读：收到任务后的第一批动作 = 把本轮最明显的一个独立块实际派出去（${callHint}；若该块属于本模式要求先问的高成本动作，先按模式规则取得同意）；并在同一批里开始自己的定位读取；不要先把材料读完、方案想完才决定派不派。`)
+      lines.push(isAsk
+        ? `- 默认倾向是「派」：能拆出合格块时先按先问我模式把具体分工方案说给用户听，取得用户同意后再实际发起派活（${callHint}）并一句话报备；没派活就继续自己干时，必须能指出是哪一条硬条件不满足（无已勾选通道、无可用模型、整个任务一次答完、全是必须你亲自做的一体化判断）。「我自己也会做」「看着简单」「省一次调用」都不是理由。`
+        : `- 默认倾向是「派」：能拆出合格块就实际发起派活（${callHint}）并一句话报备；没派活就继续自己干时，必须能指出是哪一条硬条件不满足（无已勾选通道、无可用模型、整个任务一次答完、全是必须你亲自做的一体化判断）。「我自己也会做」「看着简单」「省一次调用」都不是理由。`)
+      lines.push(isAsk
+        ? `- 首轮并行有下限：可拆出 N 块互不依赖的合格块时，先按先问我模式把分工方案交给用户并等同意；同意后，第一条派活消息里要实际发出至少 ${floor} 块（N 不足 ${floor} 块时就 N 块全部发出，否则至少 ${floor} 块——也就是取 N、并行下限 ${floor}、并发上限 ${maxHelpers} 与当前模式成本边界的最小值）；用户只同意其中一部分时按同意的块数发，不突破模式边界${waveHint}。`
+        : `- 首轮并行有下限：可拆出 N 块互不依赖的合格块时，第一条派活消息里要实际发出至少 ${floor} 块（N 不足 ${floor} 块时就 N 块全部发出，否则至少 ${floor} 块——也就是取 N、并行下限 ${floor}、并发上限 ${maxHelpers} 与当前模式成本边界的最小值${waveHint}）。`)
+      lines.push('- 派完不停工：帮手在后台跑时立刻推进自己的那一块（最难的判断与主线整合），不要空转等结果；阶段切换、发现新独立块、或手头活预计还要超过门槛步数时，再扫一次分工。')
+      lines.push('- 收工前自问：有没有哪一块本来可以派却自己包办了；有，就现在派掉，或把不派的具体理由写进结果。')
+      lines.push('')
+      lines.push('派活 prompt 模板（必须自包含并带授权，顺序可换）：目标（交付什么）/ 输入（文件路径、范围、只读或可写）/ 约束（风格、工具、禁止事项）/ 验收口径（怎样算完成、要跑哪些检查）/ 输出格式（主 agent 直接能用的形式）/ 主动性授权（见下）。')
+      lines.push('')
+      lines.push('子智能体主动性（你若是被派活的帮手，同样遵守本段；主 agent 派活时要把这些写进 prompt 授权）：')
+      lines.push('- 接手就负责到底：交付的是可直接使用的成品或核验过的材料，不是最低限度的半成品；不要把能自己查清的问题原样丢回给主 agent。')
+      lines.push('- 自己补全上下文：先读 prompt 指明的文件、跑必要命令；在交付范围内自行拍板常规实现细节，只有真正改变目标、范围或成本边界时才回报询问。')
+      lines.push('- 自己验收：交付前对照验收口径自测（跑相关检查、逐项核对），回报「做了什么、证据/命令输出、未解决项或风险」。')
+      if (drive.selfRecruit !== false) {
+        lines.push('- 可自主再派活：遇到相邻的独立子块，小的自己顺手做；成块的独立活，若你的工具和权限允许，可自己再用 subagent / subagent_fork 开下一层帮手（命名带上层路径，如 lead/reviewer/checker），接手方必须拿到自包含 prompt 与验收口径；没有工具或授权就在结果里写明建议，由主 agent 派。')
+      } else {
+        lines.push('- 不要外派：主 agent 未授权你继续派活；遇到相邻的独立子块在结果里列出并建议主 agent 派。')
+      }
+      if (teamsArmed && drive.claimTasks !== false) {
+        lines.push('- 主动认领共享任务：轮到你推进时先 team_task_list({ unowned: true, ready: true }) 看有没有就绪且无主的任务；有就按最新 revision 调 team_task_update action: \'claim\' 认领后再干，完成后立刻 action: \'complete\'，不要等 Lead 逐条点名；任务有更新或发现新子块时 send_message 告知 Lead。')
+      }
+      lines.push('- 卡住先换路：同一路线连续两次没进展就换工具、换数据源或换实现；仍不行就带着已确认的约束和部分产出回报具体卡点，让主 agent 能直接接手。')
     }
-    if (teamsArmed && drive.claimTasks !== false) {
-      lines.push('- 主动认领共享任务：轮到你推进时先 team_task_list({ unowned: true, ready: true }) 看有没有就绪且无主的任务；有就按最新 revision 调 team_task_update action: \'claim\' 认领后再干，完成后立刻 action: \'complete\'，不要等 Lead 逐条点名；任务有更新或发现新子块时 send_message 告知 Lead。')
-    }
-    lines.push('- 卡住先换路：同一路线连续两次没进展就换工具、换数据源或换实现；仍不行就带着已确认的约束和部分产出回报具体卡点，让主 agent 能直接接手。')
   }
 
   if (typeof config.notes === 'string' && config.notes.trim() !== '') {
@@ -603,8 +679,8 @@ function channelPrompt(channel, config) {
 
 /** Who finishes the work when reassigning has run out: the main agent, or a named helper. */
 function fallbackLine(fallback) {
-  const key = String(fallback ?? 'main').trim()
-  if (key === '' || key === 'main') return '你（主 agent）自己接手做完，不要再外派'
+  const key = normalizeFailoverFallback(fallback)
+  if (key === 'main') return '你（主 agent）自己接手做完，不要再外派'
   return `交给 ${key} 收尾`
 }
 
@@ -716,7 +792,6 @@ function buildRoster({ home, config, llmModels = [], llmError = '' }) {
           ttftMs: Number(verdict?.ttftMs ?? 0),
           detail: typeof verdict?.detail === 'string' ? verdict.detail : '',
           at: Number(verdict?.at ?? 0),
-          verified: Object.keys(results).length > 0,
           source: 'peer',
         }))
         sources.peer += 1
@@ -725,12 +800,14 @@ function buildRoster({ home, config, llmModels = [], llmError = '' }) {
   }
 
   // 3. Host llm enumeration: the only proof that this provider/model can be invoked right now
-  for (const model of Array.isArray(llmModels) ? llmModels : []) {
-    const provider = String(model?.provider ?? '').trim()
-    const id = String(model?.id ?? '').trim()
-    if (provider === '' || id === '') continue
-    merge(make(provider, id, { name: model?.name, verified: true, source: 'llm' }))
-    sources.llm += 1
+  if (config.discover?.llm !== false) {
+    for (const model of Array.isArray(llmModels) ? llmModels : []) {
+      const provider = String(model?.provider ?? '').trim()
+      const id = String(model?.id ?? '').trim()
+      if (provider === '' || id === '') continue
+      merge(make(provider, id, { name: model?.name, verified: true, source: 'llm' }))
+      sources.llm += 1
+    }
   }
 
   // 4. Manual entries from the panel/config file: any provider:model is allowed, even another paid lane
@@ -861,10 +938,10 @@ function sanitizeConfig(patch, current, opts = {}) {
   if (MODES.includes(patch.mode)) next.mode = patch.mode
   if (typeof patch.peer === 'string' && PROVIDER_RE.test(patch.peer.trim())) next.peer = patch.peer.trim()
   if (patch.discover && typeof patch.discover === 'object') {
-    next.discover = {
-      llm: patch.discover.llm !== false,
-      siblings: patch.discover.siblings !== false,
-    }
+    const discover = { ...(next.discover ?? DEFAULT_CONFIG.discover) }
+    if (typeof patch.discover.llm === 'boolean') discover.llm = patch.discover.llm
+    if (typeof patch.discover.siblings === 'boolean') discover.siblings = patch.discover.siblings
+    next.discover = discover
   }
   if (patch.channels && typeof patch.channels === 'object') {
     const channels = { ...next.channels }
@@ -914,9 +991,11 @@ function sanitizeConfig(patch, current, opts = {}) {
     next.drive = drive
   }
   if (patch.onboarding && typeof patch.onboarding === 'object') {
-    next.onboarding = { seen: patch.onboarding.seen === true }
+    const onboarding = { ...(next.onboarding ?? DEFAULT_CONFIG.onboarding) }
+    if (typeof patch.onboarding.seen === 'boolean') onboarding.seen = patch.onboarding.seen
+    next.onboarding = onboarding
   }
-  if (typeof patch.notes === 'string') next.notes = patch.notes.slice(0, 2000)
+  if (typeof patch.notes === 'string') next.notes = truncateText(patch.notes, 2000)
   next.version = CONFIG_VERSION
 
   // Keep checks aligned with the roster: if primary points at an unchecked model, the injected text falls back to the first checked one.
@@ -932,6 +1011,17 @@ function normalizeHelperKey(rawKey, provider, migrate) {
   if (HELPER_KEY_RE.test(text)) return text
   if (migrate && MODEL_RE.test(text) && !text.includes(':')) return `${provider}:${text}`
   return ''
+}
+
+/** Truncate without leaving a lone high surrogate at the cut point. */
+function truncateText(value, max) {
+  const text = String(value ?? '')
+  if (max <= 0) return ''
+  if (text.length <= max) return text
+  let cut = max
+  const last = text.charCodeAt(cut - 1)
+  if (last >= 0xD800 && last <= 0xDBFF) cut -= 1
+  return text.slice(0, cut)
 }
 
 function clampInt(value, min, max, fallback) {
