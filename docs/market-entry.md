@@ -20,8 +20,8 @@ url: https://github.com/Napstablooky233/dsh-agent-dispatch
 name: Napstablooky233/dsh-agent-dispatch
 category: workflow
 description:
-  en: A settings panel that decides whether the main agent may delegate work and which helpers may join, sends low-risk mechanical blocks out on the agent's own initiative while teams, experts, paid lanes and writes still ask first, estimates before every run whether the work can be split, reassigns a stalled helper's block, and injects that division of labor into the systemPrompt section on every step.
-  zh: 一块设置面板，决定主 agent 要不要派活、准哪几个帮手上场；低风险的机械活由它自己主动派出去，建队、召唤专家、付费车道、写盘发布仍然先问一句；每次动工前先估一句能否拆开，帮手卡住时怎么改派，把这条分工策略注入 systemPrompt 段，保存即生效。
+  en: A settings panel that decides whether the main agent may delegate work and which helpers may join, sends low-risk mechanical blocks out on the agent's own initiative while teams, experts, paid lanes and writes still ask first, estimates before every run whether the work can be split, reassigns a stalled helper's block, adapts to the session-scoped Agent Teams of current DSH (subagent crew plus shared task board), and adds an initiative protocol that pushes the lead to dispatch before deep reading and authorizes helpers to advance, delegate further and claim tasks; injects that division of labor into the systemPrompt section on every step.
+  zh: 一块设置面板，决定主 agent 要不要派活、准哪几个帮手上场；低风险的机械活由它自己主动派出去，建队、召唤专家、付费车道、写盘发布仍然先问一句；每次动工前先估一句能否拆开，帮手卡住时怎么改派；跟上新版 DSH 的会话级 Agent Teams（标准 subagent 组队 + 共享任务板），并带主动性协议：推主 agent 先派后读、首轮并行有下限，授权帮手自己推进、再派活、认领任务；把这条分工策略注入 systemPrompt 段，保存即生效。
 ```
 
 Target path: `awesome-dsh-plugin/awesome-dsh-plugin` repository, at `data/plugins/Napstablooky233__dsh-agent-dispatch.yml`.

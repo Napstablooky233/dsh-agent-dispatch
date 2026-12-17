@@ -44,8 +44,8 @@ const llm = {
   async listModels(provider) {
     if (provider === 'our-free-model') {
       return [
-        { provider, id: 'nemotron-3-ultra-free', name: 'Nemotron 3 Ultra' },
-        { provider, id: 'ling-3.0-flash-fin-free', name: 'Ling 3.0 Flash Fin' },
+        { provider, id: 'big-pickle', name: 'Big Pickle' },
+        { provider, id: 'deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash' },
       ]
     }
     return [{ provider, id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }]
@@ -131,7 +131,7 @@ check('health 报告首次引导尚未看过', healthBody?.onboardingSeen === fa
 
 const summary = await call('GET', '/summary')
 const summaryBody = json(summary)
-check('GET /summary → 200 且带 config / roster / stats / preview', summary.status === 200 && summaryBody?.config?.version === 3 && Array.isArray(summaryBody?.roster?.rows) && typeof summaryBody?.preview === 'string' && typeof summaryBody?.stats === 'object')
+check('GET /summary → 200 且带 config / roster / stats / preview', summary.status === 200 && summaryBody?.config?.version === 4 && Array.isArray(summaryBody?.roster?.rows) && typeof summaryBody?.preview === 'string' && typeof summaryBody?.stats === 'object')
 check('名册能从宿主 llm 服务枚举出 provider 与模型', Array.isArray(summaryBody?.providers) && summaryBody.providers.length >= 1 && (summaryBody?.roster?.rows ?? []).length >= 2, `providers=${summaryBody?.providers?.length} rows=${summaryBody?.roster?.rows?.length}`)
 
 const askText = sections[0].text()
@@ -143,8 +143,10 @@ check('出厂默认（主动派模式）策略含分工原则与编号连续的�
 check('出厂默认策略把「主动分工」写在最前面（不等用户点名）', askText.includes('模式：主动派') && askText.includes('默认姿态：主动分工，不等用户点名') && askText.includes('别把「要不要派帮手」这种空问题丢回给用户'), askText.slice(0, 120))
 
 check('出厂默认策略带「动工前预估」与「卡住就换人」两块（v3）', askText.includes('动工前预估（每轮开工的第一件事') && askText.includes('三问：逐块判断能否独立交付') && askText.includes('卡住就换人（本轮要求）') && askText.includes('你已经推进/等待了 6 步'), askText.slice(askText.indexOf('动工前预估'), askText.indexOf('卡住就换人')))
+check('出厂默认策略带「主动性协议」：主 agent 先派后读、子智能体带授权与自验收（v4）', askText.includes('主动性协议（对主 agent 的加力') && askText.includes('先派后读') && askText.includes('至少 2 块') && askText.includes('子智能体主动性') && askText.includes('可自主再派活') && askText.includes('主动性授权'), askText.slice(askText.indexOf('主动性协议'), askText.indexOf('子智能体主动性')))
+check('未开团队模式时策略不给 Agent Teams 协作细则', !askText.includes('Agent Teams 协作（新版本 DSH'))
 
-const armedKey = 'our-free-model:nemotron-3-ultra-free'
+const armedKey = 'our-free-model:big-pickle'
 const saved = await call('POST', '/config', {
   body: {
     patch: {
@@ -154,8 +156,8 @@ const saved = await call('POST', '/config', {
       channels: { workflow: true, subagent: true, experts: false, teams: false },
       helpers: {
         [armedKey]: { enabled: true, label: '冒烟主力' },
-        'our-free-model:ling-3.0-flash-fin-free': { enabled: false },
-        'our-free-model:muse-spark-1.3-contributor-free': { enabled: true },
+        'our-free-model:deepseek-v4.1-flash-free': { enabled: false },
+        'our-free-model:jev-1.13-free': { enabled: true },
         'fake-provider:custom-model': { enabled: true },
       },
       primary: armedKey,
@@ -171,19 +173,19 @@ check('POST /config → 200 且写盘无错', saved.status === 200 && savedBody 
 
 const autoText = sections[0].text()
 check('保存后策略立刻变成直接派模式（无需重启）', autoText.includes('模式：直接派') && autoText.includes('直接派模式：满足上面的条件就直接派'), autoText.slice(0, 60))
-check('策略只列已勾选的帮手：取消勾选的行消失，新勾选的行出现', autoText.includes(`- ${armedKey}（`) && !autoText.includes('our-free-model:ling-3.0-flash-fin-free') && autoText.includes('our-free-model:muse-spark-1.3-contributor-free'), autoText.slice(autoText.indexOf('勾选可用的帮手模型'), autoText.indexOf('派活规则')))
+check('策略只列已勾选的帮手：取消勾选的行消失，新勾选的行出现', autoText.includes(`- ${armedKey}（`) && !autoText.includes('our-free-model:deepseek-v4.1-flash-free') && autoText.includes('our-free-model:jev-1.13-free'), autoText.slice(autoText.indexOf('勾选可用的帮手模型'), autoText.indexOf('派活规则')))
 check('并发上限 / 步数门槛 / 附加要求 / 默认主力都写进策略', autoText.includes('最多同时派 3 个帮手') && autoText.includes('超过 5 步') && autoText.includes('冒烟测试备注') && autoText.includes('★默认'))
 check('勾了但地区受限的帮手会被明确警示', autoText.includes('地区受限') && autoText.includes('标了地区受限/不可用的别用'))
 check('未勾选的通道被明确禁止', autoText.includes('Agency 专家本轮未授权') && autoText.includes('Agent Teams 本轮未授权'))
 check('卡住就换人写清了观察 / 改派 / 兜底口径', autoText.includes('list_agents 看它是否还在动') && autoText.includes('interrupt_agent 掐掉卡住的') && autoText.includes('同一个活最多改派 1 次') && autoText.includes('你（主 agent）自己接手做完，不要再外派'))
-check('卡住改派写明「换人先换模型」（先换模型/上游，其次换成员）', autoText.includes('换人先换模型') && autoText.includes('换掉 model 形参就能换模型/上游') && autoText.includes('同一个模型换个成员没有意义'))
+check('卡住改派写明「换人先换模型」（先换模型/上游，其次换成员）', autoText.includes('换人先换模型') && autoText.includes('换掉 provider/model 路由形参就能换模型/上游') && autoText.includes('同一个模型换个成员没有意义'))
 check('帮手清单标注为探测快照，不当准入', autoText.includes('这只是探测快照') && autoText.includes('不代表模型没有被弃用或限流'))
-check('未勾 Agent Teams 时预估段不给建队', autoText.includes('本轮 Agent Teams 未授权，不要建队'))
+check('未勾 Agent Teams 时预估段不给建队', autoText.includes('本轮 Agent Teams 未授权') && autoText.includes('不要创建队友或共享任务'))
 
 const configPath = path.join(home, 'agent-dispatch', 'config.json')
 const onDisk = JSON.parse(fs.readFileSync(configPath, 'utf8'))
-check('配置落盘到 $DSH_HOME/agent-dispatch/config.json（v3 形状）', onDisk.version === 3 && onDisk.helpers[armedKey]?.enabled === true && onDisk.maxHelpers === 3, JSON.stringify({ version: onDisk.version, maxHelpers: onDisk.maxHelpers }))
-check('v3 缺省会把 plan / failover 一并落盘', onDisk.plan?.enabled === true && onDisk.plan?.minBlocks === 2 && onDisk.plan?.autoTeam === true && onDisk.failover?.enabled === true && onDisk.failover?.waitSteps === 6 && onDisk.failover?.maxRetry === 1 && onDisk.failover?.fallback === 'main', JSON.stringify({ plan: onDisk.plan, failover: onDisk.failover }))
+check('配置落盘到 $DSH_HOME/agent-dispatch/config.json（v4 形状）', onDisk.version === 4 && onDisk.helpers[armedKey]?.enabled === true && onDisk.maxHelpers === 3, JSON.stringify({ version: onDisk.version, maxHelpers: onDisk.maxHelpers }))
+check('v4 缺省会把 plan / failover / drive 一并落盘', onDisk.plan?.enabled === true && onDisk.plan?.minBlocks === 2 && onDisk.plan?.autoTeam === true && onDisk.failover?.enabled === true && onDisk.failover?.waitSteps === 6 && onDisk.failover?.maxRetry === 1 && onDisk.failover?.fallback === 'main' && onDisk.drive?.enabled === true && onDisk.drive?.minParallel === 2 && onDisk.drive?.selfRecruit === true && onDisk.drive?.claimTasks === true, JSON.stringify({ plan: onDisk.plan, failover: onDisk.failover, drive: onDisk.drive }))
 
 // ── v3 controls: the pre-flight estimate may lift the teams ban; failover is tunable ──
 const tuned = await call('POST', '/config', {
@@ -191,14 +193,16 @@ const tuned = await call('POST', '/config', {
     patch: {
       channels: { workflow: true, subagent: true, experts: false, teams: true },
       plan: { enabled: true, minBlocks: 3, autoTeam: true },
-      failover: { enabled: true, waitSteps: 12, maxRetry: 2, fallback: 'our-free-model:muse-spark-1.3-contributor-free' },
+      failover: { enabled: true, waitSteps: 12, maxRetry: 2, fallback: 'our-free-model:jev-1.13-free' },
+      drive: { enabled: true, minParallel: 3, selfRecruit: false, claimTasks: true },
     },
   },
 })
 const tunedText = sections[0].text()
-check('勾上 Agent Teams 且预估通过 → 策略允许直接建队', tuned.status === 200 && tunedText.includes('按模式调用 agent_teams_create 建队') && !tunedText.includes('Agent Teams 本轮未授权'), tunedText.slice(0, 60))
-check('建队门槛与兜底对象按面板取值写进策略', tunedText.includes('拆出 ≥ 3 块互不依赖') && tunedText.includes('你已经推进/等待了 12 步') && tunedText.includes('同一个活最多改派 2 次') && tunedText.includes('交给 our-free-model:muse-spark-1.3-contributor-free 收尾'))
-check('勾上 teams 后观察 / 改派改用 Agent Teams 工具', tunedText.includes('agent_teams_status 看任务板和成员状态') && tunedText.includes('agent_teams_reassign_task') && tunedText.includes('成员路由绑着模型'))
+check('勾上 Agent Teams 且预估通过 → 策略允许按模式直接组队并附协作细则', tuned.status === 200 && tunedText.includes('按模式用 subagent 创建队友并建共享任务') && tunedText.includes('Agent Teams 协作（新版本 DSH') && !tunedText.includes('Agent Teams 本轮未授权'), tunedText.slice(0, 60))
+check('主动性协议按面板取值：首轮并行下限 3、帮手禁止再外派', tunedText.includes('至少 3 块') && tunedText.includes('并行下限 3') && tunedText.includes('不要外派') && !tunedText.includes('可自主再派活'))
+check('建队门槛与兜底对象按面板取值写进策略', tunedText.includes('拆出 ≥ 3 块互不依赖') && tunedText.includes('你已经推进/等待了 12 步') && tunedText.includes('同一个活最多改派 2 次') && tunedText.includes('交给 our-free-model:jev-1.13-free 收尾'))
+check('勾上 teams 后观察 / 改派改用新版团队工具', tunedText.includes('team_task_list / list_agents 看它是否还在动') && tunedText.includes('interrupt_agent 中断卡住的那个') && tunedText.includes('team_task_update') && tunedText.includes('把活改派过去') && tunedText.includes('最后 send_message 通知它接活') && !tunedText.includes('agent_teams_'))
 
 // ── The middle mode over the real HTTP path: exactly the request the panel sends ──
 const toProactive = await call('POST', '/config', { body: { patch: { mode: 'proactive' } } })
@@ -214,7 +218,7 @@ check('POST /config 切回「先问我」→ 不再声称会直接派', toAsk.st
 const tunedSummary = json(await call('GET', '/summary'))
 const teamsChannel = (tunedSummary?.channels ?? []).find(channel => channel.id === 'teams')
 check('/summary 的 teams hint 随「预估通过就直接建队」切换', teamsChannel !== undefined && teamsChannel.hint.includes('直接建队'), JSON.stringify(teamsChannel))
-check('/summary 把 plan / failover 交给面板', tunedSummary?.config?.plan?.minBlocks === 3 && tunedSummary?.config?.failover?.waitSteps === 12 && tunedSummary?.config?.failover?.maxRetry === 2 && tunedSummary?.config?.failover?.fallback === 'our-free-model:muse-spark-1.3-contributor-free')
+check('/summary 把 plan / failover / drive 交给面板', tunedSummary?.config?.plan?.minBlocks === 3 && tunedSummary?.config?.failover?.waitSteps === 12 && tunedSummary?.config?.failover?.maxRetry === 2 && tunedSummary?.config?.failover?.fallback === 'our-free-model:jev-1.13-free' && tunedSummary?.config?.drive?.minParallel === 3 && tunedSummary?.config?.drive?.selfRecruit === false && tunedSummary?.config?.drive?.claimTasks === true)
 
 const off = await call('POST', '/config', { body: { patch: { mode: 'off' } } })
 const offText = sections[0].text()
@@ -239,8 +243,8 @@ const resetBody = json(reset)
 const resetText = sections[0].text()
 check('POST /reset → 回到出厂默认（真替换：手填的帮手键也被清掉）', reset.status === 200 && resetBody?.config?.mode === 'proactive' && resetBody?.config?.maxHelpers === 4 && resetBody?.config?.helpers?.['fake-provider:custom-model'] === undefined && resetText.includes('模式：主动派'), JSON.stringify({ mode: resetBody?.config?.mode, maxHelpers: resetBody?.config?.maxHelpers, extraKey: resetBody?.config?.helpers?.['fake-provider:custom-model'] }))
 const resetDisk = JSON.parse(fs.readFileSync(configPath, 'utf8'))
-check('落盘的默认配置同样不含手填键，且默认勾选数回到出厂值', resetDisk.helpers['fake-provider:custom-model'] === undefined && Object.values(resetDisk.helpers).filter(item => item?.enabled === true).length === 6, `armedOnDisk=${Object.values(resetDisk.helpers).filter(item => item?.enabled === true).length}`)
-check('POST /reset 也把 plan / failover 恢复出厂（含被调过的门槛与兜底）', resetBody?.config?.plan?.minBlocks === 2 && resetBody?.config?.plan?.autoTeam === true && resetBody?.config?.failover?.waitSteps === 6 && resetBody?.config?.failover?.maxRetry === 1 && resetBody?.config?.failover?.fallback === 'main', JSON.stringify({ plan: resetBody?.config?.plan, failover: resetBody?.config?.failover }))
+check('落盘的默认配置同样不含手填键，且默认勾选数回到出厂值', resetDisk.helpers['fake-provider:custom-model'] === undefined && Object.values(resetDisk.helpers).filter(item => item?.enabled === true).length === 11, `armedOnDisk=${Object.values(resetDisk.helpers).filter(item => item?.enabled === true).length}`)
+check('POST /reset 也把 plan / failover / drive 恢复出厂（含被调过的门槛、兜底与主动性）', resetBody?.config?.plan?.minBlocks === 2 && resetBody?.config?.plan?.autoTeam === true && resetBody?.config?.failover?.waitSteps === 6 && resetBody?.config?.failover?.maxRetry === 1 && resetBody?.config?.failover?.fallback === 'main' && resetBody?.config?.drive?.enabled === true && resetBody?.config?.drive?.minParallel === 2 && resetBody?.config?.drive?.selfRecruit === true && resetBody?.config?.drive?.claimTasks === true, JSON.stringify({ plan: resetBody?.config?.plan, failover: resetBody?.config?.failover, drive: resetBody?.config?.drive }))
 
 let disposeOk = true
 let disposeError = ''

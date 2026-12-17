@@ -38,8 +38,8 @@ function eq(name, actual, expected, detail = '') {
 
 // ===== splitKey / normalizeHelperKey =====
 {
-  const { provider, model } = splitKey('our-free-model:nemotron-3-ultra-free')
-  eq('splitKey full key', { provider, model }, { provider: 'our-free-model', model: 'nemotron-3-ultra-free' })
+  const { provider, model } = splitKey('our-free-model:big-pickle')
+  eq('splitKey full key', { provider, model }, { provider: 'our-free-model', model: 'big-pickle' })
 }
 {
   const { provider, model } = splitKey('bare-model')
@@ -161,16 +161,16 @@ function eq(name, actual, expected, detail = '') {
 
 // ===== config v3 shape =====
 {
-  eq('CONFIG_VERSION is 3', CONFIG_VERSION, 3)
+  eq('CONFIG_VERSION is 4', CONFIG_VERSION, 4)
   eq('DEFAULT_CONFIG.mode is proactive', DEFAULT_CONFIG.mode, 'proactive')
   eq('DEFAULT_CONFIG.plan defaults', DEFAULT_CONFIG.plan, { enabled: true, minBlocks: 2, autoTeam: true })
   eq('DEFAULT_CONFIG.failover defaults', DEFAULT_CONFIG.failover, { enabled: true, waitSteps: 6, maxRetry: 1, fallback: 'main' })
-  assert('default helpers drop the deprecated mimo-v2.5-free', DEFAULT_CONFIG.helpers['our-free-model:mimo-v2.5-free'] === undefined)
-  assert('default helpers ship mimo-v2.6-flash-free', DEFAULT_CONFIG.helpers['our-free-model:mimo-v2.6-flash-free']?.enabled === true)
-  const deprecatedSeed = SEED_ROWS.find(row => row.model === 'mimo-v2.5-free')
-  eq('SEED_ROWS marks mimo-v2.5-free unavailable', deprecatedSeed?.state, 'unavailable')
-  assert('SEED_ROWS deprecated row names the replacement', String(deprecatedSeed?.detail ?? '').includes('mimo-v2.6-flash-free'))
-  assert('SEED_ROWS keeps mimo-v2.6-flash-free available', SEED_ROWS.find(row => row.model === 'mimo-v2.6-flash-free')?.state === 'available')
+  eq('DEFAULT_CONFIG.drive defaults', DEFAULT_CONFIG.drive, { enabled: true, minParallel: 2, selfRecruit: true, claimTasks: true })
+  eq('DEFAULT_CONFIG.primary is a v3.1.0 catalog model', DEFAULT_CONFIG.primary, 'our-free-model:big-pickle')
+  const v310 = ['big-pickle', 'mimo-v2.6-flash-free', 'deepseek-v4.1-flash-free', 'iceman-free', 'nemotron-3.5-super-vl-free', 'jev-1.13-free', 'nemotron-3.5-lightning-free', 'hy4-flash-free', 'subq-savant-1.4-free', 'muse-ember-1.1-free', 'flint-v1.1-free']
+  assert('default helpers drop models retired from the v3.1.0 catalog', ['nemotron-3-ultra-free', 'space-bunny-free', 'ling-3.0-flash-fin-free', 'mimo-v2.5-free'].every(model => DEFAULT_CONFIG.helpers[`our-free-model:${model}`] === undefined))
+  assert('default helpers enable every v3.1.0 catalog model', v310.every(model => DEFAULT_CONFIG.helpers[`our-free-model:${model}`]?.enabled === true) && Object.keys(DEFAULT_CONFIG.helpers).length === v310.length)
+  assert('SEED_ROWS mirrors the v3.1.0 catalog', SEED_ROWS.length === v310.length && SEED_ROWS.every(row => row.provider === 'our-free-model' && v310.includes(row.model)) && v310.every(model => SEED_ROWS.filter(row => row.model === model).length === 1))
 }
 
 // ===== sanitizeConfig: plan / failover (v3) =====
@@ -238,6 +238,31 @@ function eq(name, actual, expected, detail = '') {
   const cfg = sanitizeConfig({}, { ...DEFAULT_CONFIG, failover: { enabled: false, waitSteps: 30, maxRetry: 2, fallback: 'x:y' } })
   eq('sanitizeConfig failover untouched when not patched', cfg.failover, { enabled: false, waitSteps: 30, maxRetry: 2, fallback: 'x:y' })
 }
+{
+  const cfg = sanitizeConfig({ drive: { enabled: false, minParallel: 3, selfRecruit: false, claimTasks: false } }, DEFAULT_CONFIG)
+  eq('sanitizeConfig drive fields', cfg.drive, { enabled: false, minParallel: 3, selfRecruit: false, claimTasks: false })
+}
+{
+  const cfg = sanitizeConfig({ drive: { minParallel: 99 } }, DEFAULT_CONFIG)
+  eq('sanitizeConfig drive.minParallel clamps to 8', cfg.drive.minParallel, 8)
+}
+{
+  const cfg = sanitizeConfig({ drive: { minParallel: 0 } }, DEFAULT_CONFIG)
+  eq('sanitizeConfig drive.minParallel 0 falls back', cfg.drive.minParallel, DEFAULT_CONFIG.drive.minParallel)
+}
+{
+  const cfg = sanitizeConfig({ drive: { enabled: 'yes', selfRecruit: 1, claimTasks: 'no', unknown: 1 } }, DEFAULT_CONFIG)
+  eq('sanitizeConfig drive keeps booleans only and drops unknown keys', { enabled: cfg.drive.enabled, selfRecruit: cfg.drive.selfRecruit, claimTasks: cfg.drive.claimTasks, unknown: 'unknown' in cfg.drive }, { enabled: true, selfRecruit: true, claimTasks: true, unknown: false })
+}
+{
+  const cfg = sanitizeConfig({ drive: null }, DEFAULT_CONFIG)
+  eq('sanitizeConfig drive null falls back to default', cfg.drive, DEFAULT_CONFIG.drive)
+}
+{
+  const custom = { enabled: false, minParallel: 5, selfRecruit: false, claimTasks: false }
+  const cfg = sanitizeConfig({}, { ...DEFAULT_CONFIG, drive: custom })
+  eq('sanitizeConfig drive untouched when not patched', cfg.drive, custom)
+}
 
 // ===== buildRoster =====
 {
@@ -249,8 +274,13 @@ function eq(name, actual, expected, detail = '') {
     const peerDir = path.join(tmp, 'fake-lane')
     fs.mkdirSync(peerDir, { recursive: true })
     
+    // Our-Free-model v3.x writes entries as objects carrying `id`.
     fs.writeFileSync(path.join(peerDir, 'catalog.json'), JSON.stringify({
-      entries: ['model-a', 'model-b', 'model-c']
+      entries: [
+        { id: 'model-a', context_length: 128000 },
+        { id: 'model-b', context_length: 128000 },
+        { id: 'model-c', context_length: 128000 }
+      ]
     }), 'utf8')
     
     fs.writeFileSync(path.join(peerDir, 'availability.json'), JSON.stringify({
@@ -268,7 +298,7 @@ function eq(name, actual, expected, detail = '') {
     const fakeLlmModels = [
       { provider: 'llm-provider', id: 'llm-model-1', name: 'LLM Model 1' },
       { provider: 'llm-provider', id: 'llm-model-2', name: 'LLM Model 2' },
-      { provider: 'our-free-model', id: 'nemotron-3-ultra-free', name: 'Nemotron 3 Ultra' }
+      { provider: 'our-free-model', id: 'big-pickle', name: 'Big Pickle' }
     ]
     
     const fakeConfig = {
@@ -276,8 +306,8 @@ function eq(name, actual, expected, detail = '') {
       peer: 'our-free-model',
       discover: { llm: true, siblings: true },
       helpers: {
-        'our-free-model:nemotron-3-ultra-free': { enabled: true },
-        'our-free-model:space-bunny-free': { enabled: true },
+        'our-free-model:big-pickle': { enabled: true },
+        'our-free-model:deepseek-v4.1-flash-free': { enabled: true },
         'fake-lane:model-a': { enabled: true },
         'manual-provider:manual-model': { enabled: true }
       }
@@ -291,8 +321,8 @@ function eq(name, actual, expected, detail = '') {
     })
     
     // Assert: three sources merged, the same provider:model is marked verified by the llm source
-    const nemotronRow = roster.rows.find(r => r.key === 'our-free-model:nemotron-3-ultra-free')
-    assert('buildRoster llm verified marks nemotron', nemotronRow?.verified === true)
+    const bigPickleRow = roster.rows.find(r => r.key === 'our-free-model:big-pickle')
+    assert('buildRoster llm verified marks big-pickle', bigPickleRow?.verified === true)
     
     // Assert: availability source carries state and ttftMs
     const modelA = roster.rows.find(r => r.key === 'fake-lane:model-a')
@@ -335,6 +365,44 @@ function eq(name, actual, expected, detail = '') {
     
   } finally {
     // Clean up the temporary directory
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+// Test buildRoster with older catalog shapes and a probe-only peer
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-roster-test-'))
+  try {
+    const stringPeer = path.join(tmp, 'string-lane')
+    fs.mkdirSync(stringPeer, { recursive: true })
+    fs.writeFileSync(path.join(stringPeer, 'catalog.json'), JSON.stringify({ entries: ['legacy-model'] }), 'utf8')
+    fs.writeFileSync(path.join(stringPeer, 'availability.json'), JSON.stringify({
+      at: Date.now(),
+      results: { 'legacy-model': { state: 'available', ttftMs: 900 } }
+    }), 'utf8')
+
+    const probeOnly = path.join(tmp, 'probe-only')
+    fs.mkdirSync(probeOnly, { recursive: true })
+    fs.writeFileSync(path.join(probeOnly, 'availability.json'), JSON.stringify({
+      at: Date.now(),
+      results: { 'probe-model': { state: 'throttled', latencyMs: 300 } }
+    }), 'utf8')
+
+    const roster = buildRoster({
+      home: tmp,
+      config: { ...DEFAULT_CONFIG, discover: { llm: false, siblings: true }, helpers: {} },
+      llmModels: []
+    })
+
+    const legacy = roster.rows.find(r => r.key === 'string-lane:legacy-model')
+    assert('buildRoster accepts a string-entry catalog', legacy?.state === 'available' && legacy?.ttftMs === 900)
+    assert('buildRoster counts string catalog models', roster.peers.find(p => p.name === 'string-lane')?.models === 1)
+
+    const probed = roster.rows.find(r => r.key === 'probe-only:probe-model')
+    assert('buildRoster falls back to probe keys when the catalog is absent', probed?.state === 'throttled')
+    assert('buildRoster keeps latencyMs out of ttftMs', probed?.ttftMs === 0)
+    assert('buildRoster counts probe-only models', roster.peers.find(p => p.name === 'probe-only')?.models === 1)
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 }
@@ -435,23 +503,28 @@ function eq(name, actual, expected, detail = '') {
   assert('renderPolicy plan dispatch signals', askText.includes('顺手就该派的信号') && askText.includes('要读多份文件或查多个来源'))
   assert('renderPolicy plan worth-dispatching line', askText.includes('对一个块三问都是「是」→ 值得派'))
   assert('renderPolicy plan one-sentence rule', askText.includes('预估只占一句话'))
-  assert('renderPolicy plan teams not armed', askText.includes('本轮 Agent Teams 未授权，不要建队'))
+  assert('renderPolicy plan teams not armed', askText.includes('本轮 Agent Teams 未授权') && askText.includes('不要创建队友或共享任务'))
+  assert('renderPolicy teams block hidden when not armed', !askText.includes('Agent Teams 协作（新版本 DSH'))
 
   const teamsConfig = { ...askConfig, channels: { ...askConfig.channels, teams: true } }
   const teamsText = renderPolicy(teamsConfig, fakeRoster)
-  assert('renderPolicy teams auto-team create line', teamsText.includes('按模式调用 agent_teams_create 建队'))
+  assert('renderPolicy teams auto-team create line', teamsText.includes('按模式用 subagent 创建队友并建共享任务'))
   assert('renderPolicy teams auto-team keeps ask-first in ask mode', teamsText.includes('建队属于高成本动作，先问我模式下先问用户一句再动手'))
   assert('renderPolicy teams armed lifts the forbidden line', !teamsText.includes('Agent Teams 本轮未授权'))
-  assert('renderPolicy teams observe uses task board', teamsText.includes('agent_teams_status 看任务板和成员状态'))
-  assert('renderPolicy teams handover uses reassign', teamsText.includes('agent_teams_reassign_task'))
+  assert('renderPolicy teams block explains session switch and crew tools', teamsText.includes('Agent Teams 协作（新版本 DSH') && teamsText.includes('智能体团队协作') && teamsText.includes('team_task_create / team_task_list') && teamsText.includes('subagent({ name, description, prompt })'))
+  assert('renderPolicy teams block warns board changes do not wake members', teamsText.includes('任务板变动不会唤醒空闲队友') && teamsText.includes('send_message({ agent, message })'))
+  assert('renderPolicy teams observe uses task board', teamsText.includes('team_task_list / list_agents 看它是否还在动'))
+  assert('renderPolicy teams handover uses interrupt + reassign', teamsText.includes('先 interrupt_agent 中断卡住的那个') && teamsText.includes("action: 'reassign', owner: '<新队友名>'") && teamsText.includes('把活改派过去') && teamsText.includes('最后 send_message 通知它接活'))
+  assert('renderPolicy teams handover names new route tools', teamsText.includes('list_subagent_models') && teamsText.includes('provider/model 重开 subagent'))
+  assert('renderPolicy teams armed turns on helper self-claim', teamsText.includes('主动认领共享任务') && teamsText.includes("action: 'claim'"))
   const teamsProactiveText = renderPolicy({ ...teamsConfig, mode: 'proactive' }, fakeRoster)
   assert('renderPolicy teams keeps ask-first in proactive mode', teamsProactiveText.includes('建队属于高成本动作，主动派模式下先问用户一句再动手'))
   const teamsAutoText = renderPolicy({ ...teamsConfig, mode: 'auto' }, fakeRoster)
   assert('renderPolicy teams auto mode drops ask-first caveat', !teamsAutoText.includes('先问用户一句再动手'))
 
   const lockedText = renderPolicy({ ...teamsConfig, plan: { ...DEFAULT_CONFIG.plan, autoTeam: false } }, fakeRoster)
-  assert('renderPolicy autoTeam off keeps explicit-request rule', lockedText.includes('仍需用户明确要求才调用 agent_teams_create'))
-  assert('renderPolicy autoTeam off drops create line', !lockedText.includes('直接调用 agent_teams_create 建队'))
+  assert('renderPolicy autoTeam off keeps explicit-request rule', lockedText.includes('仍需用户明确要求才组建团队'))
+  assert('renderPolicy autoTeam off drops create line', !lockedText.includes('按模式用 subagent 创建队友并建共享任务'))
 
   const planOffText = renderPolicy({ ...askConfig, plan: { ...DEFAULT_CONFIG.plan, enabled: false } }, fakeRoster)
   assert('renderPolicy plan off one-liner', planOffText.includes('动工前预估本轮未开启'))
@@ -489,6 +562,25 @@ function eq(name, actual, expected, detail = '') {
   assert('renderPolicy mode=off has no failover block', !offText.includes('卡住就换人'))
   const askRuleNumbers = askText.split('派活规则：')[1].match(/^\d+\./gm) ?? []
   eq('renderPolicy dispatch rules stay numbered 1..10', askRuleNumbers.length, 10)
+
+  // ── v4: initiative protocol ──
+  assert('renderPolicy drive block appears by default', askText.includes('主动性协议（对主 agent 的加力') && askText.includes('派活 prompt 模板'))
+  assert('renderPolicy drive pushes dispatch first', askText.includes('先派后读') && askText.includes('默认倾向是「派」'))
+  assert('renderPolicy drive parallel floor derives from minParallel', askText.includes('至少 2 块') && askText.includes('并行下限 2') && askText.includes('并发上限 4'))
+  assert('renderPolicy drive floor capped by maxHelpers', (() => {
+    const text = renderPolicy({ ...askConfig, drive: { ...DEFAULT_CONFIG.drive, minParallel: 8 } }, fakeRoster)
+    return text.includes('至少 4 块')
+  })())
+  assert('renderPolicy drive floor can be 1', renderPolicy({ ...askConfig, drive: { ...DEFAULT_CONFIG.drive, minParallel: 1 } }, fakeRoster).includes('至少 1 块'))
+  assert('renderPolicy drive charter covers the helper', askText.includes('子智能体主动性') && askText.includes('接手就负责到底') && askText.includes('自己验收') && askText.includes('可自主再派活') && askText.includes('卡住先换路'))
+  assert('renderPolicy drive does not grant self-claim outside teams', !askText.includes('主动认领共享任务：轮到你推进时'))
+  assert('renderPolicy helper prompt includes initiative charter', askText.includes('主动性授权'))
+  const noDriveText = renderPolicy({ ...askConfig, drive: { ...DEFAULT_CONFIG.drive, enabled: false } }, fakeRoster)
+  assert('renderPolicy drive off drops both halves', !noDriveText.includes('主动性协议（对主 agent 的加力') && !noDriveText.includes('子智能体主动性') && noDriveText.includes('派活规则：'))
+  const noRecruitText = renderPolicy({ ...askConfig, drive: { ...DEFAULT_CONFIG.drive, selfRecruit: false } }, fakeRoster)
+  assert('renderPolicy selfRecruit off forbids nested dispatch', noRecruitText.includes('不要外派') && !noRecruitText.includes('可自主再派活'))
+  const noClaimText = renderPolicy({ ...teamsConfig, drive: { ...DEFAULT_CONFIG.drive, claimTasks: false } }, fakeRoster)
+  assert('renderPolicy claimTasks off drops self-claim', noClaimText.includes('Agent Teams 协作') && !noClaimText.includes('主动认领共享任务：轮到你推进时'))
 }
 
 // ===== providerList =====

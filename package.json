@@ -1,7 +1,7 @@
 {
   "name": "dsh-agent-dispatch",
-  "version": "0.4.0",
-  "description": "Helper dispatch — a visible settings panel that decides whether the main agent may delegate work to helper agents, which helpers are allowed (free-lane models / subagents / experts / teams), dispatches low-risk mechanical blocks on its own initiative, estimates before every run whether the work can be split, reassigns work when a helper stalls, and injects that division of labor into a systemPrompt section, taking effect on save.",
+  "version": "0.5.0",
+  "description": "Helper dispatch — a visible settings panel that decides whether the main agent may delegate work to helper agents, which helpers are allowed (free-lane models / subagents / experts / teams), dispatches low-risk mechanical blocks on its own initiative, estimates before every run whether the work can be split, reassigns work when a helper stalls, adapts to the session-scoped Agent Teams of current DSH (standard subagent crew plus shared team_task_* board), adds an initiative protocol that pushes the lead to dispatch first and authorizes helpers to advance, delegate further and claim shared tasks, and injects that division of labor into a systemPrompt section, taking effect on save.",
   "type": "module",
   "main": "./index.js",
   "exports": {
