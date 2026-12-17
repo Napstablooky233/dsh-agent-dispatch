@@ -72,16 +72,16 @@ Nine sections, top to bottom:
 | Section | Content |
 | --- | --- |
 | Master switch & four-mode selector | On / Off; four modes: Off / Ask me / Proactive / Auto |
-| Helper channels | workflow fan-out / single subagent / Agency experts / Agent Teams; unchecked channels go to the deny list |
+| Helper channels | workflow fan-out / single subagent / Agency experts / Agent Teams; unchecked channels go to the deny list; checking Agent Teams also shows the session-level switch note |
 | Helper roster | Three merged sources (host-registered / lane probe / manual + built-in reference), each row labeled with source; ★ marks the default primary |
-| Dispatch scale | Max simultaneous helpers (1–8), step threshold for dispatch, whether short tasks are blocked from dispatch |
+| Dispatch scale & extra notes | Max simultaneous helpers (1–8), step threshold for dispatch, whether short tasks are blocked from dispatch, and extra notes written verbatim into the injected text |
 | Pre-flight estimate | Whether every run starts with a one-sentence estimate; the minimum independent block count that makes a team worth building; whether a passing estimate may build the Agent Teams team on the spot |
 | Stall failover | How many steps without output count as stalled, how many reassignments per unit of work, and who finishes it afterwards (main agent, or a named checked helper) |
 | Initiative protocol | Master switch for the initiative protocol, the first-wave parallel floor (1–8), whether helpers may delegate further, and whether helpers claim shared tasks themselves |
-| Extra notes | Written verbatim into injected text |
+| Save / Reset | Save writes the whole config and reports whether it persisted; Reset restores factory defaults; the unsaved-changes marker and status sit here |
 | View injected text | Expand to see the **actual** policy sent to the agent, not a mockup |
 
-Top also has **first-run guide** (four steps, shown once) and **host adaptation check** (explains why each feature is present or absent). On first run the sidebar's settings area also shows a compact **onboarding card** with its own layout: "Open settings" jumps straight here, "Not now" reads it once and done.
+The **first-run guide** (four steps, shown once) sits at the top, under the title. The **host adaptation check** sits at the bottom, after the preview: it explains which host services the plugin sees and why each feature is present or absent. On first run the sidebar's settings area also shows a compact **onboarding card** with its own layout: "Open settings" jumps straight here, "Not now" reads it once and done.
 
 ## Proactive dispatch and the four modes
 
@@ -106,8 +106,8 @@ The dispatch rules also name the anti-patterns: waiting for the user to speak fi
 
 An extra layer of thrust on top of the dispatch rules, backed by the `drive` config block. It is on by default and adjustable in the panel's "Initiative protocol" section. The text aimed at the main agent is stated to outrank the gentler wording above:
 
-- **Dispatch before deep reading**: the first batch of actions after receiving the task dispatches the most obvious independent block and begins the lead's own locating reads in the same batch; no reading everything through and deciding afterwards.
-- **Default bias is "dispatch"**: if a qualifying block exists, actually send it out with a one-line notice; when nothing is dispatched, the lead must name the hard condition that blocked it. "I can do it myself", "it looks simple" and "it saves a call" are not reasons.
+- **Dispatch before deep reading**: the first batch of actions after receiving the task dispatches the most obvious independent block through the enabled channels and begins the lead's own locating reads in the same batch; no reading everything through and deciding afterwards. In `ask` mode the block uses its ask-first equivalent: propose a concrete split, and after the user agrees dispatch first and start locating reads in the same batch.
+- **Default bias is "dispatch"**: if a qualifying block exists, actually send it out with a one-line notice (in `ask` mode, state the concrete split and ask first); when nothing is dispatched, the lead must name the hard condition that blocked it. "I can do it myself", "it looks simple" and "it saves a call" are not reasons.
 - **Parallel floor for the first wave**: when N independent qualifying blocks exist, the first dispatch message sends at least `min(N, drive.minParallel, maxHelpers, mode cost boundary)` blocks at once (`ask` mode still requires the user's consent).
 - **No idling after dispatching**: while helpers run in the background the lead advances its own block at once, and re-scans the split on phase changes, new independent blocks, or when its own work is estimated to exceed the step threshold.
 - **Ask before wrapping up**: did any block that could have been dispatched get kept? If so, dispatch it now or write the concrete reason into the result.
@@ -121,7 +121,7 @@ The same block carries a **dispatch prompt template** (goal / inputs / constrain
 - Claim shared tasks themselves (`drive.claimTasks`, on by default, only while `channels.teams` is on): a helper first lists `team_task_list({ unowned: true, ready: true })`, claims on the latest revision with `team_task_update` `action: 'claim'`, and marks `action: 'complete'` as soon as it is done — without waiting for the lead to name it; it `send_message`s the lead on task updates or new sub-blocks.
 - Change route when stuck: after two steps without progress on the same route, switch tool, data source or implementation; still failing, report the concrete blocker together with confirmed constraints and partial output.
 
-With the master switch `drive.enabled` off, that whole block (the lead push, the prompt template and the helper charter) is removed; the basic rules above stay. Turning `selfRecruit` off only swaps "may delegate further" for "do not delegate"; `claimTasks` off, or teams not checked, drops the claiming clause.
+With the master switch `drive.enabled` off, that whole block (the lead push, the prompt template and the helper charter) is removed; the basic and dispatch rules above stay. With `drive.enabled` on but no helper channel checked, the policy states that no channel is checked and no dispatch is allowed this round, and replaces the initiative block with one explicit "not applicable this round" line instead of a push to dispatch. The checked channels also decide which calls and first-wave styles the block names. Turning `selfRecruit` off only swaps "may delegate further" for "do not delegate". `claimTasks` off (or `teams` unchecked) drops the claiming clause from both the initiative protocol and the Agent Teams charter; `drive.enabled` off also drops the charter's "teammate initiative" line.
 
 ## Agent Teams in current DSH: session-scoped collaboration
 
@@ -150,7 +150,7 @@ Persisted to `$DSH_HOME/agent-dispatch/config.json`, atomic write (tmp + rename)
 
 | Key | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `version` | number | 4 | Config structure version; v1 bare model keys get provider prefix auto-added on load, v2 files gain the `plan` / `failover` blocks, v3 files gain the `drive` block |
+| `version` | number | 4 | Config structure version; v1 bare model keys get the `our-free-model:` prefix on load, and older files gain any missing `plan` / `failover` / `drive` blocks at their defaults |
 | `enabled` | boolean | `true` | Master switch; off = injects explicit "no dispatch" instruction |
 | `mode` | `'off' \| 'ask' \| 'proactive' \| 'auto'` | `'proactive'` | Dispatch mode |
 | `peer` | string | `'our-free-model'` | Roster default provider name (only decides which provider the reference roster sits under; does not require this machine to actually have it) |
@@ -172,10 +172,10 @@ Persisted to `$DSH_HOME/agent-dispatch/config.json`, atomic write (tmp + rename)
 | `failover.waitSteps` | number | 6 | Steps without output after which a helper counts as stalled (clamped to 1–50) |
 | `failover.maxRetry` | number | 1 | Reassignments per unit of work before falling back (clamped to 0–3; `0` = never retry) |
 | `failover.fallback` | string | `'main'` | Who finishes it: `'main'` (the main agent takes over) or a `provider:model` key; anything else reads as `main` |
-| `drive.enabled` | boolean | `true` | Whether to add the initiative protocol (lead push, dispatch prompt template and helper charter); off leaves only the basic and dispatch rules |
+| `drive.enabled` | boolean | `true` | Whether to add the initiative protocol (lead push, dispatch prompt template and helper charter); off removes that block while the basic and dispatch rules stay; with no channel checked the block states it does not apply this round |
 | `drive.minParallel` | number | 2 | Blocks the first dispatch message sends at once (clamped 1–8; effective value is the minimum of N, this floor, the concurrency limit and the mode's cost boundary) |
-| `drive.selfRecruit` | boolean | `true` | Whether a helper may open its own next-level `subagent` when tools and permission allow; off injects "do not delegate" |
-| `drive.claimTasks` | boolean | `true` | Only counts while `channels.teams` is on: whether helpers claim ready unowned tasks on the board themselves |
+| `drive.selfRecruit` | boolean | `true` | Whether a helper may open its own next-level `subagent` / `subagent_fork` when tools and permission allow; off injects "do not delegate" |
+| `drive.claimTasks` | boolean | `true` | Only counts while `channels.teams` is on: whether helpers claim ready unowned tasks on the board themselves; off also drops the "teammate initiative" line from the Agent Teams charter |
 | `onboarding.seen` | boolean | `false` | Set `true` after first-run guide viewed |
 | `notes` | string | `''` | Extra notes, written verbatim into injected text (truncated to 2000 characters) |
 
@@ -191,6 +191,8 @@ Factory default `helpers` enables all eleven `our-free-model` models of the v3.1
 | `subagent` | single subagent | Delegate one whole independent task to another context, only get the result back |
 | `experts` | Agency experts | Summon expert personas by domain (requires enabling in settings) |
 | `teams` | Agent Teams | Session-scoped team collaboration in current DSH: standard `subagent` crew + `team_task_*` shared task board (requires turning on 「智能体团队协作」 in the conversation window, and an explicit request unless the pre-flight estimate passes with `plan.autoTeam` on) |
+
+When all four channels are unchecked, the injected policy says so plainly and allows no dispatch this round: the lead still scans for a splittable block but only records the plan and finishes the work itself. The roster and call shapes are not listed, the pre-flight estimate and stall failover sections each state that they do not apply this round, and the initiative protocol line says the same.
 
 ### Roster three sources
 
@@ -238,12 +240,12 @@ node --check index.js                    # syntax check host half
 node --check client.js                   # syntax check browser half
 node scripts/check-i18n.mjs              # zh/en dictionaries same keys, and all t() keys in code exist in dictionaries
 node scripts/check-links.mjs             # every relative Markdown link and image target exists in the repo
-node scripts/selftest.mjs                # pure function self-test (policy render / config convergence / roster build), 175 checks
-node scripts/smoke-host.mjs              # fake cordis ctx runs real apply(), includes 403, persist, instant effect, 47 checks
-node scripts/smoke-client.mjs            # stub React + real /summary data, renders Panel five times, 44 checks
+node scripts/selftest.mjs                # pure function self-test (policy render / config convergence / roster build), 198 checks
+node scripts/smoke-host.mjs              # fake cordis ctx runs real apply(), includes 403, persist, instant effect, 52 checks
+node scripts/smoke-client.mjs            # stub React + real /summary data, panel states and real save/reset flows, 69 checks
 ```
 
-`selftest.mjs` creates fake peer states in a temp directory, verifies roster priority, region-blocked and unavailable degradation, config convergence (0 concurrency, illegal peer, illegal key names and out-of-range `drive.minParallel` all clamped to safe values). `smoke-host.mjs` uses fake `webServer` / `systemPrompt` services to run real `apply()`, confirms routes mounted, config persists, segment text is a function (so "save then next step effective" is a structural fact), covers non-loopback 403, bad JSON 500, disposer callable — plus the whole v3 / v4 path: the estimate, failover and initiative protocol appearing in the injected text, the teams ban lifting once the estimate passes, the teams policy using a `subagent` crew + `team_task_*` shared board with the session-level note, and `/reset` restoring `plan` / `failover` / `drive` together with the tuned thresholds, fallback and initiative values. `smoke-client.mjs` uses mini hooks runtime as stub React, feeds Panel with **actual `/summary` from host half**, asserts render tree has roster keys, has actual injected policy text, guide card disappears after viewed, and re-renders with Agent Teams armed and the estimate / failover / initiative values tuned so the initiative section, the session note and every disabled state are proven to render. `node --check` can't catch "opens blank" crashes, this layer catches those specifically.
+`selftest.mjs` creates fake peer states in a temp directory, verifies roster priority, region-blocked and unavailable degradation, config convergence (0 concurrency, illegal peer, illegal key names and out-of-range `drive.minParallel` all clamped to safe values). `smoke-host.mjs` uses fake `webServer` / `systemPrompt` services to run real `apply()`, confirms routes mounted, config persists, segment text is a function (so "save then next step effective" is a structural fact), covers non-loopback 403, bad JSON 500, disposer callable — plus the whole v3 / v4 path: the estimate, failover and initiative protocol appearing in the injected text, the teams ban lifting once the estimate passes, the teams policy using a `subagent` crew + `team_task_*` shared board with the session-level note, and `/reset` restoring `plan` / `failover` / `drive` together with the tuned thresholds, fallback and initiative values. `smoke-client.mjs` uses mini hooks runtime as stub React, feeds Panel with **actual `/summary` from host half**, asserts render tree has roster keys, has actual injected policy text, and guide card disappears after viewed. It then drives the real control handlers and the real host routes: the initiative master switch, master switch and mode-off linkage, numeric clamping with NaN/empty guards, save payload preserving every other field (including `drive`) and writing to disk, adoption of the host's response, reset back to factory defaults including the drive values, the write-failure warning on reset, and preview text equal to the host's `renderPolicy` output. It also checks that the English dictionary has no Chinese UI-label leak. `node --check` can't catch "opens blank" crashes, this layer catches those specifically.
 
 `npm run check` (syntax), `npm run i18n` (dictionary consistency), `npm run links` (relative link and image check), `npm run test` (self-test), `npm run smoke` (host half), `npm run smoke:client` (browser half), `npm run verify` (all six) are configured in `package.json` scripts.
 

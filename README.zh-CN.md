@@ -72,16 +72,16 @@ node scripts/install-into-profile.mjs --revert   # 撤回到备份
 | 区块 | 内容 |
 | --- | --- |
 | 总开关与四态模式 | 开启 / 关闭；模式四种：关闭 / 先问我 / 主动派 / 直接派 |
-| 帮手通道 | workflow 扇出 / 子代理单派 / Agency 专家 / Agent Teams；没勾的通道写进禁止清单 |
+| 帮手通道 | workflow 扇出 / 子代理单派 / Agency 专家 / Agent Teams；没勾的通道写进禁止清单；勾选 Agent Teams 后通道卡片还会显示会话级开关提醒 |
 | 帮手名册 | 三层来源合并（宿主已注册 / 车道实测 / 手填 + 内置参考），每行标来源；★ 是默认主力 |
-| 派活规模 | 同时最多几个帮手（1–8）、任务超过多少步才值得派、短任务是否禁止派活 |
+| 派活规模与附加要求 | 同时最多几个帮手（1–8）、任务超过多少步才值得派、短任务是否禁止派活，以及原样写进注入文本的附加要求 |
 | 动工前预估 | 是否每次动工先估一句话；拆出几块才算值得建队；预估通过能不能当场建 Agent Teams 队 |
 | 卡住改派 | 多少步没产出算卡住、同一个活最多改派几次、之后交给谁收尾（主 agent 或某个已勾选的帮手） |
 | 主动分工 | 主动性协议总开关、首轮并行下限（1–8）、允许子智能体再派活、帮手主动认领共享任务 |
-| 附加要求 | 原样写进注入文本 |
+| 保存 / 重置 | 保存写入整份配置并提示是否已落盘；恢复默认把配置整体还原为出厂默认；未保存提示与状态显示都在这里 |
 | 查看注入文本 | 展开就是**真正**发给 agent 的策略，不是示意图 |
 
-顶部另有**首次引导**（四步，看过一次不再出现）与**宿主适配自检**（解释每个功能为什么在或不在）。首次打开时，侧栏设置区还会出现一张**引导小卡片**（自带排版，不占用设置页布局）：「打开设置去配」直达本页，「暂时不用」即只看这一次。
+**首次引导**（四步，看过一次不再出现）在顶部、标题下方；**宿主适配自检**（解释每个功能为什么在或不在）在底部、预览之后。首次打开时，侧栏设置区还会出现一张**引导小卡片**（自带排版，不占用设置页布局）：「打开设置去配」直达本页，「暂时不用」即只看这一次。
 
 ## 主动分工与四态模式
 
@@ -106,8 +106,8 @@ node scripts/install-into-profile.mjs --revert   # 撤回到备份
 
 基础规则之外再加的一层推力，对应配置块 `drive`，默认开启，面板上的「主动分工」区块可调。对主 agent 的加力写在注入文本里，并明确声明优先级高于前面较温和的措辞：
 
-- **先派后读**：收到任务后的第一批动作 = 把本轮最明显的一个独立块实际派出去，并在同一批里开始自己的定位读取；不许先把材料读完、方案想完才决定派不派。
-- **默认倾向是「派」**：能拆出合格块就实际发起派活并一句话报备；没派活就必须能指出是哪一条硬条件不满足。「我自己也会做」「看着简单」「省一次调用」都不算理由。
+- **先派后读**：收到任务后的第一批动作 = 通过已勾选的通道把本轮最明显的一个独立块实际派出去，并在同一批里开始自己的定位读取；不许先把材料读完、方案想完才决定派不派。`先问我` 模式下这段改用先问后派的等价写法：先把具体分法说给用户听，用户同意后再在第一批动作里先派出去、同时开始定位读取。
+- **默认倾向是「派」**：能拆出合格块就通过已勾选通道实际发起派活并一句话报备（`先问我` 模式下先把具体分法说给用户听并等同意）；没派活就必须能指出是哪一条硬条件不满足。「我自己也会做」「看着简单」「省一次调用」都不算理由。
 - **首轮并行有下限**：可拆出 N 块互不依赖的合格块时，第一条派活消息里实际发出至少 `min(N, drive.minParallel, maxHelpers, 模式成本边界)` 块（`ask` 模式以用户同意为前提）。
 - **派完不停工**：帮手在后台跑时立刻推进自己的那一块；阶段切换、发现新独立块、或手头活预计还要超过门槛步数时再扫一次分工。
 - **收工前自问**：有没有哪一块本来可以派却自己包办了；有就现在派掉，或把不派的具体理由写进结果。
@@ -118,10 +118,10 @@ node scripts/install-into-profile.mjs --revert   # 撤回到备份
 - 自己补全上下文：先读指定的文件、跑必要命令；交付范围内自行拍板常规细节，只有改变目标、范围或成本边界时才回报询问。
 - 自己验收：交付前对照验收口径自测，回报「做了什么、证据 / 命令输出、未解决项或风险」。
 - 可自主再派活（`drive.selfRecruit`，默认开）：遇到成块的独立活，工具和权限允许时可自己用 `subagent` / `subagent_fork` 开下一层帮手（命名带上层路径，如 `lead/reviewer/checker`）；没有工具或授权就在结果里写明建议。关掉后改为明确禁止外派。
-- 主动认领共享任务（`drive.claimTasks`，默认开，仅 `channels.teams` 勾选时生效）：帮手先 `team_task_list({ unowned: true, ready: true })` 看就绪且无主的任务，按最新 revision 用 `team_task_update` 的 `action: 'claim'` 认领，完成后立刻 `action: 'complete'`，不等 Lead 逐条点名；任务有更新或发现新子块时 `send_message` 告知 Lead。
+- 主动认领共享任务（`drive.claimTasks`，默认开，仅 `channels.teams` 勾选时生效；也同时控制 Agent Teams 段里的「队友主动性」条款）：帮手先 `team_task_list({ unowned: true, ready: true })` 看就绪且无主的任务，按最新 revision 用 `team_task_update` 的 `action: 'claim'` 认领，完成后立刻 `action: 'complete'`，不等 Lead 逐条点名；任务有更新或发现新子块时 `send_message` 告知 Lead。
 - 卡住先换路：同一路线连续两次没进展就换工具、换数据源或换实现；仍不行就带着已确认的约束和部分产出回报具体卡点。
 
-总开关 `drive.enabled` 关掉时整段（对主 agent 的加力、派活 prompt 模板、子智能体主动性）一起收掉；上面的基础规则与派活规则照常生效。`selfRecruit` 关掉时只把「可自主再派活」换成「不要外派」；`claimTasks` 关掉或 Teams 未勾选时不出现认领条款。
+总开关 `drive.enabled` 关掉时整段（对主 agent 的加力、派活 prompt 模板、子智能体主动性）一起收掉，上面的基础规则与派活规则照常生效；Agent Teams 段里的「队友主动性」也随之收掉。`drive.enabled` 开着但一个通道都没勾时，整份策略会明确声明当前没有勾选任何通道、本轮不允许派活，并把主动性协议换成一句明确的「本轮不适用」，不催主 agent 派活。已勾选的通道还决定这段里点名的调用方式与首轮并行方式。`selfRecruit` 关掉时只把「可自主再派活」换成「不要外派」；`claimTasks` 关掉或 `teams` 未勾选时，主动性协议与 Agent Teams 段里的认领条款都不出现。
 
 ## 新版 DSH 的 Agent Teams：会话级团队协作
 
@@ -150,7 +150,7 @@ node scripts/install-into-profile.mjs --revert   # 撤回到备份
 
 | 键 | 类型 | 默认 | 作用 |
 | --- | --- | --- | --- |
-| `version` | number | 4 | 配置结构版本；v1 的裸模型键加载时自动补 provider 前缀，v2 文件会补上 `plan` / `failover` 两块，v3 文件会补上 `drive` 块 |
+| `version` | number | 4 | 配置结构版本；v1 的裸模型键加载时自动补 `our-free-model:` 前缀，旧配置缺哪个 `plan` / `failover` / `drive` 块就按默认补齐 |
 | `enabled` | boolean | `true` | 总开关；关 = 注入「不派活」明确指令 |
 | `mode` | `'off' \| 'ask' \| 'proactive' \| 'auto'` | `'proactive'` | 派活模式 |
 | `peer` | string | `'our-free-model'` | 名册默认 provider 名（只决定参考名册挂在谁名下，不要求这台机器真有它） |
@@ -172,10 +172,10 @@ node scripts/install-into-profile.mjs --revert   # 撤回到备份
 | `failover.waitSteps` | number | 6 | 多少步没产出算卡住（夹回 1–50） |
 | `failover.maxRetry` | number | 1 | 同一个活最多改派几次，用尽即走兜底（夹回 0–3；`0` = 一次不重试） |
 | `failover.fallback` | string | `'main'` | 兜底谁来做：`'main'`（主 agent 自己接手）或一个 `provider:model` 键；其它值一律读作 `main` |
-| `drive.enabled` | boolean | `true` | 是否附加主动性协议（主 agent 加力、派活 prompt 模板与子智能体主动性）；关掉后只保留基础规则与派活规则 |
+| `drive.enabled` | boolean | `true` | 是否附加主动性协议（主 agent 加力、派活 prompt 模板与子智能体主动性）；关掉时收掉这一块，基础规则与派活规则照常；一个通道都没勾时整段声明本轮不适用 |
 | `drive.minParallel` | number | 2 | 首轮最少同时派出的块数（夹回 1–8；实际取 N、并行下限、并发上限与当前模式成本边界的最小值） |
-| `drive.selfRecruit` | boolean | `true` | 是否授权帮手在工具与权限允许时自己再派下一层 `subagent`；关掉则注入「不要外派」 |
-| `drive.claimTasks` | boolean | `true` | 仅在 `channels.teams` 勾选时生效：帮手是否主动到任务板认领就绪且无主的任务 |
+| `drive.selfRecruit` | boolean | `true` | 是否授权帮手在工具与权限允许时自己再派下一层 `subagent` / `subagent_fork`；关掉则注入「不要外派」 |
+| `drive.claimTasks` | boolean | `true` | 仅在 `channels.teams` 勾选时生效：帮手是否主动到任务板认领就绪且无主的任务；关掉也同时收掉 Agent Teams 段里的「队友主动性」条款 |
 | `onboarding.seen` | boolean | `false` | 看过首次引导后置 `true` |
 | `notes` | string | `''` | 附加要求，原样写进注入文本（截尾 2000 字符） |
 
@@ -191,6 +191,8 @@ node scripts/install-into-profile.mjs --revert   # 撤回到备份
 | `subagent` | 子代理单派 | 把一整块独立任务丢给另一个上下文，只收回结果 |
 | `experts` | Agency 专家 | 按领域召唤专家人格（需在设置里已启用） |
 | `teams` | Agent Teams 团队 | 新版本 DSH 的会话级团队协作：用标准 `subagent` 组队 + `team_task_*` 共享任务板（需在对话视窗打开「智能体团队协作」；需用户明确要求，动工前预估通过且 `plan.autoTeam` 打开时可直接建队） |
+
+四个通道全都不勾时，注入文本会直说本轮不允许派活：主 agent 照常扫一眼能不能拆，但只记下方案、全部由自己完成。帮手模型与调用形参不再列出，动工前预估与超时改派两段各自声明本轮不适用，主动性协议那一段也一样。
 
 ### 名册三层来源
 
@@ -238,12 +240,12 @@ node --check index.js                    # 语法检查宿主半身
 node --check client.js                   # 语法检查浏览器半身
 node scripts/check-i18n.mjs              # zh/en 字典同键、且代码里 t() 引用的键都在字典里
 node scripts/check-links.mjs             # Markdown 相对链接与图片目标是否真实存在
-node scripts/selftest.mjs                # 纯函数自检（策略渲染 / 配置收敛 / 名册构建），175 项
-node scripts/smoke-host.mjs              # 假 cordis ctx 下跑真实 apply()，含 403、落盘、即时生效，47 项
-node scripts/smoke-client.mjs            # 桩 React + 真 /summary 数据，把 Panel 真渲染五遍，44 项
+node scripts/selftest.mjs                # 纯函数自检（策略渲染 / 配置收敛 / 名册构建），198 项
+node scripts/smoke-host.mjs              # 假 cordis ctx 下跑真实 apply()，含 403、落盘、即时生效，52 项
+node scripts/smoke-client.mjs            # 桩 React + 真 /summary 数据，覆盖面板各状态与真实保存 / 重置交互，69 项
 ```
 
-`selftest.mjs` 在临时目录造假伙伴状态，验证名册优先级、地区受限与暂不可用的降级、配置收敛（0 并发、非法 peer、非法键名、`drive.minParallel` 越界都夹回安全值）。`smoke-host.mjs` 用假 `webServer` / `systemPrompt` 服务跑真实 `apply()`，确认路由挂上、配置落盘、段文本是函数（所以「保存后下一步生效」是结构事实），覆盖非 loopback 403、坏 JSON 500、disposer 可调用，以及 v3 / v4 全链路：预估、改派与主动性协议出现在注入文本里、预估通过后 teams 禁令解除、teams 策略改用 `subagent` 组队 + `team_task_*` 共享任务板并带会话级提醒、`/reset` 后 `plan` / `failover` / `drive` 与门槛、兜底、主动性全部回到出厂。`smoke-client.mjs` 用迷你 hooks 运行时当桩 React，喂给面板的是**宿主半身真跑出来的 `/summary`**，断言渲染树里有名册键、有真注入策略的原文、引导卡看过就消失，再勾上 Agent Teams 并调过预估、改派与主动性参数重渲染，确认主动分工区块、会话级提醒以及各禁用态都真能渲染出来——`node --check` 抓不到「一开就是空白」这类崩法，这一层专门抓。
+`selftest.mjs` 在临时目录造假伙伴状态，验证名册优先级、地区受限与暂不可用的降级、配置收敛（0 并发、非法 peer、非法键名、`drive.minParallel` 越界都夹回安全值）。`smoke-host.mjs` 用假 `webServer` / `systemPrompt` 服务跑真实 `apply()`，确认路由挂上、配置落盘、段文本是函数（所以「保存后下一步生效」是结构事实），覆盖非 loopback 403、坏 JSON 500、disposer 可调用，以及 v3 / v4 全链路：预估、改派与主动性协议出现在注入文本里、预估通过后 teams 禁令解除、teams 策略改用 `subagent` 组队 + `team_task_*` 共享任务板并带会话级提醒、`/reset` 后 `plan` / `failover` / `drive` 与门槛、兜底、主动性全部回到出厂。`smoke-client.mjs` 用迷你 hooks 运行时当桩 React，喂给面板的是**宿主半身真跑出来的 `/summary`**，断言渲染树里有名册键、有真注入策略的原文、引导卡看过就消失；再驱动真实控件的回调与真实宿主路由：主动分工总开关、总开关与模式关闭的联动、数值夹取与空值 / NaN 保护、保存 payload 带上 `drive` 且不丢其它字段并真正落盘、采纳宿主返回结果、重置后 `drive` 等值回到出厂、重置写盘失败给出警告、预览文本与宿主 `renderPolicy` 输出逐字一致；并检查英文词典没有中文 UI 标签泄漏。`node --check` 抓不到「一开就是空白」这类崩法，这一层专门抓。
 
 `npm run check`（语法）、`npm run i18n`（字典一致性）、`npm run links`（链接检查）、`npm run test`（自检）、`npm run smoke`（宿主半身）、`npm run smoke:client`（浏览器半身）、`npm run verify`（六项全跑）已配在 `package.json` 的 scripts 里。
 
