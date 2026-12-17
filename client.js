@@ -114,7 +114,7 @@ window.__ModuleLoader__.load({
         failFallbackHint: '改派用尽之后由谁收尾：主 agent 自己接手，或指定一个已勾选的帮手。',
         failFallbackMain: '主 agent 自己接手',
         notes: '附加要求（会原样写进注入文本）',
-        notesPlaceholder: '例如：代码审查的活只能派给 nemotron-3-ultra-free；写文件的活不要派给帮手。',
+        notesPlaceholder: '例如：代码审查的活只能派给 big-pickle；写文件的活不要派给帮手。',
         save: '保存并生效',
         saving: '保存中…',
         'save.ok': '已保存，下一步起生效。',
@@ -157,6 +157,17 @@ window.__ModuleLoader__.load({
         adaptModels: '个模型',
         adaptLlmError: '模型枚举失败：{message}',
         adaptLlmHint: 'llm 未连接或枚举为空时，名册只剩车道实测/内置参考；手填一条 provider:model 仍然可用。',
+        drive: '主动分工',
+        driveHint: '在派活规则之上再加一层推力：主 agent 先派后读、首轮并行有下限；同时授权子智能体自己推进、自己再派活、自己认领共享任务。',
+        driveOn: '开启主动性协议',
+        driveOnHint: '关掉后只保留上面的基础规则与派活规则。',
+        driveMinParallel: '首轮最少并行几块',
+        driveMinParallelHint: '能拆出多块时，第一条消息里至少同时派出这么多块（1–8；不超过并发上限、实际块数与模式边界）。',
+        driveSelfRecruit: '允许子智能体再派活',
+        driveSelfRecruitHint: '派活时在 prompt 里授权帮手：遇到独立子块可在权限与工具允许时自己再开下一层 subagent，或在 Agent Teams 任务板上新建任务。',
+        driveClaimTasks: '帮手主动认领共享任务',
+        driveClaimTasksHint: 'Agent Teams 开启后，帮手主动到任务板认领就绪且无主的任务，完成后自己标记完成并告知主 agent。',
+        teamsSessionNote: '新版本的 Agent Teams 是会话级开关：请到对话视窗的「模型与推理等级 → 智能体团队协作」里打开；插件只注入策略，不能替你切换。这里勾选只是允许你的主 agent 在策略边界内使用团队协作。',
       },
       en: {
         nav: 'Agent dispatch',
@@ -240,7 +251,7 @@ window.__ModuleLoader__.load({
         failFallbackHint: 'Once reassignment runs out: the main agent takes over, or a named checked helper finishes.',
         failFallbackMain: 'Main agent takes over',
         notes: 'Extra instructions (injected verbatim)',
-        notesPlaceholder: 'e.g. code review only to nemotron-3-ultra-free',
+        notesPlaceholder: 'e.g. code review only to big-pickle',
         save: 'Save & apply',
         saving: 'Saving…',
         'save.ok': 'Saved — effective from the next step.',
@@ -283,6 +294,17 @@ window.__ModuleLoader__.load({
         adaptModels: 'models',
         adaptLlmError: 'Model enumeration failed: {message}',
         adaptLlmHint: 'Without llm enumeration the roster falls back to lane probes and built-in seeds; a manual provider:model entry still works.',
+        drive: 'Initiative protocol',
+        driveHint: 'Extra thrust on top of the dispatch rules: the lead dispatches before deep reading and has a parallel floor for the first wave; helpers are authorized to push work forward, delegate further, and claim shared tasks.',
+        driveOn: 'Enable the initiative protocol',
+        driveOnHint: 'Off keeps only the basic rules above and the dispatch rules.',
+        driveMinParallel: 'Parallel floor for the first wave',
+        driveMinParallelHint: 'When several blocks exist, this many go out in one message at once (1–8; capped by the concurrency limit, the real block count and the mode boundary).',
+        driveSelfRecruit: 'Helpers may delegate further',
+        driveSelfRecruitHint: 'The dispatch prompt authorizes a helper to spin up its own next-level subagent when a tool and permission allow it, or to create a task on the Agent Teams board.',
+        driveClaimTasks: 'Helpers claim shared tasks themselves',
+        driveClaimTasksHint: 'With Agent Teams on, helpers claim ready unowned tasks on the board by themselves and mark them complete when done.',
+        teamsSessionNote: 'In current DSH, Agent Teams is a per-session switch: turn it on in the conversation window under 模型与推理等级 (model & reasoning) → 智能体团队协作 (Agent Teams). The plugin only injects policy and cannot flip it; checking this box merely allows the lead to use teams within your policy.',
       },
     }
 
@@ -604,7 +626,8 @@ window.__ModuleLoader__.load({
             }),
             h('div', { className: 'ad_rowmain ad_grow' },
               h('span', { className: 'ad_label' }, channel.label),
-              h('span', { className: 'ad_sub' }, channel.hint)))))))
+              h('span', { className: 'ad_sub' }, channel.hint))))),
+          draft.channels?.teams === true ? h('div', { className: 'ad_callout' }, h('span', null, t('teamsSessionNote'))) : null))
 
       // 3) Roster + manual add
       const roster = h('div', { className: 'ad_sec' },
@@ -694,7 +717,7 @@ window.__ModuleLoader__.load({
             h('label', { className: 'ad_field' },
               h('span', null, t('addModel')),
               h('input', {
-                className: 'ad_input', value: adding.model, placeholder: 'nemotron-3-ultra-free',
+                className: 'ad_input', value: adding.model, placeholder: 'big-pickle',
                 onChange: event => setAdding(current => ({ ...current, model: event.target.value.trim() })),
               })),
             h('button', {
@@ -795,6 +818,27 @@ window.__ModuleLoader__.load({
               }, fallbackOptions.map(key => h('option', { key, value: key }, key === 'main' ? t('failFallbackMain') : key))),
               h('span', null, t('failFallbackHint'))))))
 
+      // 7) Initiative protocol: parallel floor, helper self-recruitment, shared task claiming
+      const driveCfg = draft.drive ?? { enabled: true, minParallel: 2, selfRecruit: true, claimTasks: true }
+      const driveLocked = !off || driveCfg.enabled === false
+      const driveSec = h('div', { className: 'ad_sec' },
+        h('div', { className: 'ad_sechead' }, h('h3', null, t('drive')), h('span', { className: 'ad_sechint' }, t('driveHint'))),
+        h('div', { className: `ad_card ${off ? '' : 'ad_off'}` },
+          h('div', { className: 'ad_row' },
+            h(Toggle, { checked: driveCfg.enabled !== false, disabled: !off, onChange: value => patchNested('drive', 'enabled', value), label: t('driveOn') }),
+            h('span', { className: 'ad_grow ad_sub' }, t('driveOnHint'))),
+          h('div', { className: 'ad_grid' },
+            h('label', { className: 'ad_field' },
+              h('span', null, t('driveMinParallel')),
+              h('input', { type: 'number', min: 1, max: 8, className: 'ad_input', value: driveCfg.minParallel, disabled: driveLocked, onChange: event => patchNested('drive', 'minParallel', Number(event.target.value)) }),
+              h('span', null, t('driveMinParallelHint')))),
+          h('div', { className: 'ad_row' },
+            h(Toggle, { checked: driveCfg.selfRecruit !== false, disabled: driveLocked, onChange: value => patchNested('drive', 'selfRecruit', value), label: t('driveSelfRecruit') }),
+            h('span', { className: 'ad_grow ad_sub' }, t('driveSelfRecruitHint'))),
+          h('div', { className: 'ad_row' },
+            h(Toggle, { checked: driveCfg.claimTasks !== false, disabled: driveLocked, onChange: value => patchNested('drive', 'claimTasks', value), label: t('driveClaimTasks') }),
+            h('span', { className: 'ad_grow ad_sub' }, t('driveClaimTasksHint')))))
+
       // 7) Actions + preview
       const actions = h('div', { className: 'ad_actions' },
         h('button', { type: 'button', className: 'ad_btn primary', disabled: busy === 'save', onClick: () => { void save() } },
@@ -835,7 +879,7 @@ window.__ModuleLoader__.load({
         t('footer').replace('{path}', data.meta?.configPath ?? health.configPath ?? ''),
         data.meta?.pluginVersion ? ` · ${t('version')} ${data.meta.pluginVersion}${data.meta.configVersion ? ` (config v${data.meta.configVersion})` : ''}` : '')
 
-      return h('div', { className: 'ad_root' }, header, guide, master, channels, roster, scale, planSec, failSec, actions, preview, adapt, foot)
+      return h('div', { className: 'ad_root' }, header, guide, master, channels, roster, scale, planSec, failSec, driveSec, actions, preview, adapt, foot)
     }
 
     // ── Onboarding card (settings.onboarding) ────────────────────────────────────────────

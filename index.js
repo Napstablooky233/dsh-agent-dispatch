@@ -49,8 +49,10 @@ const DEFAULT_PEER = 'our-free-model'
  * v1 (0.1.0) helper keys carry no provider prefix and are migrated on load.
  * v3 adds the `plan` (pre-flight estimate) and `failover` (stall reassignment) blocks; a v2 file
  * simply lacks them, so loading merges the factory defaults in and the next save writes version 3.
+ * v4 adds the `drive` block (initiative protocol for the lead and the helpers); a v3 file simply
+ * lacks it, so loading merges the factory defaults in and the next save writes version 4.
  */
-const CONFIG_VERSION = 3
+const CONFIG_VERSION = 4
 /** Roster cache window: opening the panel repeatedly does not query the llm service every time. */
 const ROSTER_TTL_MS = 20_000
 
@@ -80,10 +82,10 @@ const CHANNELS = [
   {
     id: 'teams',
     label: 'Agent Teams 团队',
-    hint: '多成员共享任务板协作（只有用户明确要求才建队）',
-    prompt: 'Agent Teams（agent_teams_*）：多成员共享任务板；只有用户明确要求时才建队',
-    hintAuto: '多成员共享任务板协作（动工前预估通过即可直接建队）',
-    promptAuto: 'Agent Teams（agent_teams_*）：多成员共享任务板；动工前预估通过即可直接建队派发',
+    hint: '会话开启团队模式后：用 subagent 组队 + 共享任务板协作（先问过用户才建队）',
+    prompt: 'Agent Teams：用户在对话视窗的「模型与推理等级 → 智能体团队协作」为本会话开启后，用 subagent({ name, description, prompt }) 组队，用 team_task_create / team_task_list / team_task_get / team_task_update 共享任务板，用 send_message / list_agents / wait_agent / interrupt_agent 协调；没有 team_task_* 工具就说明本会话没开团队模式，提示用户去开启，不要假装建队',
+    hintAuto: '会话开启团队模式后：用 subagent 组队 + 共享任务板协作（预估通过即可直接建队）',
+    promptAuto: 'Agent Teams：用户在对话视窗的「模型与推理等级 → 智能体团队协作」为本会话开启后，用 subagent({ name, description, prompt }) 组队并建共享任务，用共享任务板分派、认领、跟踪任务；预估通过即可按模式组队，不要假装建队',
   },
 ]
 
@@ -93,23 +95,24 @@ const CHANNELS = [
  * It does two things: keeps the panel non-empty on first open, and — when sibling plugins and
  * llm enumeration yield nothing — hints at what a common free helper on this machine looks like. **It is not a source of truth**:
  * every row is labelled with its source, and `verified` means the host llm service really registered that model.
- * The latency figures are one snapshot measured from this machine on 2026-09-28 and are always labelled "reference".
+ * The ids and states are one snapshot of the Our-Free-model v3.1.0 catalog and lane probe taken on
+ * 2026-12-16 and are always labelled "reference".
  */
 const SEED_ROWS = [
-  { provider: 'our-free-model', model: 'nemotron-3.5-lightning-free', state: 'available', ttftMs: 1150 },
-  { provider: 'our-free-model', model: 'ling-3.0-flash-fin-free', state: 'available', ttftMs: 1150 },
-  { provider: 'our-free-model', model: 'space-bunny-free', state: 'available', ttftMs: 1580 },
-  { provider: 'our-free-model', model: 'longcat-2.5-preview-free', state: 'available', ttftMs: 1810 },
-  { provider: 'our-free-model', model: 'mimo-v2.6-flash-free', state: 'available', ttftMs: 2040 },
-  { provider: 'our-free-model', model: 'mimo-v2.5-free', state: 'unavailable', ttftMs: 0, detail: '宿主已弃用，改用 mimo-v2.6-flash-free' },
-  { provider: 'our-free-model', model: 'nemotron-3-ultra-free', state: 'available', ttftMs: 6850 },
-  { provider: 'our-free-model', model: 'muse-spark-1.3-contributor-free', state: 'region-blocked', ttftMs: 0 },
-  { provider: 'our-free-model', model: 'muse-spark-1.2-contributor-free', state: 'region-blocked', ttftMs: 0 },
-  { provider: 'our-free-model', model: 'deepseek-v4-flash-free', state: 'unavailable', ttftMs: 0 },
-  { provider: 'our-free-model', model: 'jev-1.13-free', state: 'unknown', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'big-pickle', state: 'unknown', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'mimo-v2.6-flash-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'deepseek-v4.1-flash-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'iceman-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'nemotron-3.5-super-vl-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'jev-1.13-free', state: 'region-blocked', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'nemotron-3.5-lightning-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'hy4-flash-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'subq-savant-1.4-free', state: 'throttled', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'muse-ember-1.1-free', state: 'region-blocked', ttftMs: 0 },
+  { provider: 'our-free-model', model: 'flint-v1.1-free', state: 'throttled', ttftMs: 0 },
 ]
 
-/** Factory default: on, proactive mode, two channels, the measured-available free models checked, cap 4. */
+/** Factory default: on, proactive mode, two channels, every model of the v3.1.0 catalog checked, cap 4. */
 const DEFAULT_CONFIG = {
   version: CONFIG_VERSION,
   enabled: true,
@@ -118,14 +121,19 @@ const DEFAULT_CONFIG = {
   discover: { llm: true, siblings: true },
   channels: { workflow: true, subagent: true, experts: false, teams: false },
   helpers: {
-    'our-free-model:nemotron-3-ultra-free': { enabled: true },
-    'our-free-model:nemotron-3.5-lightning-free': { enabled: true },
-    'our-free-model:space-bunny-free': { enabled: true },
-    'our-free-model:longcat-2.5-preview-free': { enabled: true },
-    'our-free-model:ling-3.0-flash-fin-free': { enabled: true },
+    'our-free-model:big-pickle': { enabled: true },
     'our-free-model:mimo-v2.6-flash-free': { enabled: true },
+    'our-free-model:deepseek-v4.1-flash-free': { enabled: true },
+    'our-free-model:iceman-free': { enabled: true },
+    'our-free-model:nemotron-3.5-super-vl-free': { enabled: true },
+    'our-free-model:jev-1.13-free': { enabled: true },
+    'our-free-model:nemotron-3.5-lightning-free': { enabled: true },
+    'our-free-model:hy4-flash-free': { enabled: true },
+    'our-free-model:subq-savant-1.4-free': { enabled: true },
+    'our-free-model:muse-ember-1.1-free': { enabled: true },
+    'our-free-model:flint-v1.1-free': { enabled: true },
   },
-  primary: 'our-free-model:nemotron-3-ultra-free',
+  primary: 'our-free-model:big-pickle',
   maxHelpers: 4,
   minSteps: 3,
   longTaskOnly: true,
@@ -150,6 +158,16 @@ const DEFAULT_CONFIG = {
     maxRetry: 1,
     /** `main` means the main agent finishes it itself; any `provider:model` means that helper takes over. */
     fallback: 'main',
+  },
+  // Initiative protocol: extra thrust for the lead and an agency charter for helpers.
+  drive: {
+    enabled: true,
+    /** Parallel floor for the first dispatch wave; renderPolicy caps it by maxHelpers. */
+    minParallel: 2,
+    /** Helpers may spawn their own next-level subagents (or create team tasks) when tools allow. */
+    selfRecruit: true,
+    /** In Agent Teams, helpers claim ready unowned tasks themselves instead of waiting to be named. */
+    claimTasks: true,
   },
   onboarding: { seen: false },
   notes: '',
@@ -407,6 +425,9 @@ function renderPolicy(config, roster) {
   const teamsArmed = config.channels?.teams === true
   const plan = config.plan ?? DEFAULT_CONFIG.plan
   const failover = config.failover ?? DEFAULT_CONFIG.failover
+  const drive = config.drive ?? DEFAULT_CONFIG.drive
+  const driveOn = drive.enabled !== false
+  const maxHelpers = Math.max(1, Math.min(8, Number(config.maxHelpers ?? DEFAULT_CONFIG.maxHelpers)))
   const autoTeam = teamsArmed && plan.enabled === true && plan.autoTeam === true
 
   const lines = []
@@ -427,7 +448,7 @@ function renderPolicy(config, roster) {
     lines.push('')
     lines.push('允许的帮手通道：')
     for (const channel of enabledChannels) lines.push(`- ${channelPrompt(channel, config)}`)
-    if (teamsArmed === false) lines.push('- Agent Teams 本轮未授权：不要调用 agent_teams_create 建队。')
+    if (teamsArmed === false) lines.push('- Agent Teams 本轮未授权：不要创建队友或共享任务，按已勾选的通道派活。')
     if (config.channels?.experts !== true) lines.push('- Agency 专家本轮未授权：不要调用 summon_expert / summon_experts。')
   }
 
@@ -458,26 +479,41 @@ function renderPolicy(config, roster) {
       const tail = mode === 'auto'
         ? '，不必等用户本轮再提一次。'
         : `；建队属于高成本动作，${MODE_LABEL[mode]}模式下先问用户一句再动手。`
-      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖且确需共享任务板时，按模式调用 agent_teams_create 建队${tail}`)
+      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖且确需共享任务板时，按模式用 subagent 创建队友并建共享任务（见下面「Agent Teams 协作」）${tail}`)
       lines.push('- 建队确认只阻塞建队：可独立处理的低风险块先走已开启的轻量通道，仍按本模式的确认边界执行，不等建队。')
     } else if (teamsArmed) {
-      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖的活时可以建队，但本轮没开「预估通过就直接建队」，仍需用户明确要求才调用 agent_teams_create。`)
+      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖的活时可以建队，但本轮没开「预估通过就直接建队」，仍需用户明确要求才组建团队（用 subagent 创建队友 + 共享任务板）。`)
     } else {
-      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖的活时，用上面已勾选的通道并行；本轮 Agent Teams 未授权，不要建队。`)
+      lines.push(`- 拆出 ≥ ${plan.minBlocks} 块互不依赖的活时，用上面已勾选的通道并行；本轮 Agent Teams 未授权，不要创建队友或共享任务。`)
     }
     lines.push('- 预估只占一句话：估完立刻动工，不要为它写清单或反复权衡。')
   } else {
     lines.push('动工前预估本轮未开启：不必每次估算，按下面「派活规则」自行判断即可。')
   }
 
+  // ── Agent Teams (new DSH): session-level switch + standard subagent crew + shared task board ──
+  if (teamsArmed) {
+    lines.push('')
+    lines.push(`Agent Teams 协作（新版本 DSH：用户在对话视窗的「模型与推理等级 → 智能体团队协作」为本会话打开后，工具清单里会出现 team_task_create / team_task_list / team_task_get / team_task_update；用标准 subagent 组队）：`)
+    lines.push('- 先自检：只有工具清单里真有 team_task_* 才说明本会话已开启团队模式。没有就提示用户去对话视窗打开一次，然后按已勾选的其它通道继续；不要假装建队，也不要凭记忆调用已移除的旧版建队工具。')
+    lines.push(`- 组队：用 subagent({ name, description, prompt })（或 subagent_fork）创建队友，name 取短名（小写字母、数字、连字符，如 reviewer、tester）；同一批队友在一条消息里一起发起，总数不超过并发上限 ${maxHelpers}。返回的成员名就是之后 send_message / 任务归属用的名字，不用再轮询等它启动。`)
+    lines.push('- 共享目录：队友与你共享工作目录和文件系统，改动彼此立刻可见；把各自的写作用域写进任务的 write_scopes（建议分工，不是锁；别让两人同时改同一批文件）。')
+    lines.push('- 建任务：用 team_task_create({ subject, description, write_scopes, blocked_by }) 拆块，description 必须带验收口径；有前后依赖的把前置任务 id 放进 blocked_by。')
+    lines.push(`- 分派：新建的任务默认无人认领。你可以用 team_task_update({ task_id, expected_revision, action: 'reassign', owner: '<队友名>' }) 直接分派（owner 用 subagent / list_agents 返回的成员名）；先读最新 revision 再改。`)
+    lines.push('- 必须通知：任务板变动不会唤醒空闲队友——建完、改派或改依赖之后，立刻 send_message({ agent, message }) 告诉负责人去认领或开工；不要用 wait_agent 干等一个没收到通知的人。')
+    lines.push('- 推进：你自己继续做不依赖的块；需要等队友时用 wait_agent 收完成通知，不轮询；队友的完成通知与任务板状态要核对后再落最终交付。')
+    lines.push('- 队友主动性：先 team_task_list 查就绪且无主的任务（unowned: true, ready: true），用最新 revision 调 team_task_update action: \'claim\' 认领后再干；完成后先自测再 action: \'complete\'；发现新的独立子块可以自己 team_task_create 并在消息里告知主 agent。')
+  }
+
   // ── Stall failover: a helper that stops producing gets its work moved, then falls back ──
   lines.push('')
   if (failover.enabled === true) {
-    const observe = teamsArmed ? 'agent_teams_status 看任务板和成员状态' : 'list_agents 看它是否还在动'
+    const observe = teamsArmed ? '看任务板与成员：team_task_list / list_agents 看它是否还在动' : 'list_agents 看它是否还在动'
+    const routeHint = `先用 list_subagent_models 查可用路由`
     const handover = teamsArmed
-      ? 'agent_teams_reassign_task 把这块活改派给另一个已勾选的帮手（成员路由绑着模型，换模型就是改派给路由绑在别的模型/上游上的成员）'
+      ? `先 interrupt_agent 中断卡住的那个，${routeHint}，再换一个 provider/model 重开 subagent 当新队友，并用 team_task_update({ task_id, expected_revision, action: 'reassign', owner: '<新队友名>' }) 把活改派过去，最后 send_message 通知它接活（任务板改动不会唤醒成员）`
       : (config.channels?.subagent === true
-        ? 'interrupt_agent 掐掉卡住的，再用 subagent 把这块活重开给另一个已勾选的帮手（换掉 model 形参就能换模型/上游）'
+        ? `interrupt_agent 掐掉卡住的，${routeHint}，再用 subagent 把这块活重开给另一个已勾选的帮手（换掉 provider/model 路由形参就能换模型/上游）`
         : '换一个已勾选的帮手把这块活重开（先换 model，再换人）')
     lines.push('卡住就换人（本轮要求）：')
     lines.push(`- 判定卡住：这个活你已经推进/等待了 ${failover.waitSteps} 步，帮手仍然没有任何产出（没有新消息、没有任务进展、没有文件变更）。不要继续干等。`)
@@ -506,13 +542,42 @@ function renderPolicy(config, roster) {
     rules.push(`本任务预计超过 ${config.minSteps} 步、或已有合格独立块时，就按模式派出，不再只是考虑；步数按开工前预估，不要先累计执行步数。一句能答完的短任务不要派。`)
   }
   rules.push(modeRule(mode, config))
-  rules.push('帮手的 prompt 必须自包含：写清目标、可用资料路径、约束与验收口径（它们看不到你的对话历史）。')
+  rules.push('帮手的 prompt 必须自包含：至少写清目标、输入资料路径、约束、验收口径与输出格式（它们看不到你的对话历史）；开启主动性协议时再附「主动性授权」。')
   rules.push('帮手给的是材料不是事实：收到后你自己核对，再从主会话落最终交付。')
   rules.push('免费车道可能限流或按地区放行，失败就自己接手，同一个帮手不要重试超过一次。')
   rules.push('省 token 的机理：你每往前一步都要重发完整上下文（按 cacheMiss 计费），而帮手各自独立上下文、且免费车道输入输出零成本——所以「把简单活挪出去」通常比自己接完更省；但核对与拍板那一步永远留在你这里。')
   rules.push('反模式（别再犯）：等用户开口才派；把「要不要派帮手」当问题问回去；为了显得积极而硬拆、硬凑并行；同一块活重复派给两个帮手；把拍板环节也派出去。')
   lines.push('派活规则：')
   rules.forEach((rule, index) => { lines.push(`${index + 1}. ${rule}`) })
+
+  // ── Initiative protocol: push the lead to dispatch first, and charter helpers to act on their own ──
+  if (driveOn) {
+    const floor = Math.max(1, Math.min(maxHelpers, Number(drive.minParallel ?? DEFAULT_CONFIG.drive.minParallel)))
+    lines.push('')
+    lines.push('主动性协议（对主 agent 的加力，优先级高于前面较温和的措辞）：')
+    lines.push('- 先派后读：收到任务后的第一批动作 = 把本轮最明显的一个独立块实际派出去（subagent / workflow 帮手调用），并在同一批里开始自己的定位读取；不要先把材料读完、方案想完才决定派不派。')
+    lines.push('- 默认倾向是「派」：能拆出合格块就实际发起派活（或在 workflow 脚本里扇出）并一句话报备；没派活就继续自己干时，必须能指出是哪一条硬条件不满足（无已勾选通道、无可用模型、整个任务一次答完、全是必须你亲自做的一体化判断）。「我自己也会做」「看着简单」「省一次调用」都不是理由。')
+    lines.push(`- 首轮并行有下限：可拆出 N 块互不依赖的合格块时，第一条派活消息里要实际发出至少 ${floor} 块（取 N、并行下限 ${floor}、并发上限 ${maxHelpers} 与当前模式成本边界的最小值；subagent 就同时发多个调用，workflow 就在脚本里一次扇出）；ask 模式以用户同意为前提，不突破模式边界。`)
+    lines.push('- 派完不停工：帮手在后台跑时立刻推进自己的那一块（最难的判断与主线整合），不要空转等结果；阶段切换、发现新独立块、或手头活预计还要超过门槛步数时，再扫一次分工。')
+    lines.push('- 收工前自问：有没有哪一块本来可以派却自己包办了；有，就现在派掉，或把不派的具体理由写进结果。')
+    lines.push('')
+    lines.push('派活 prompt 模板（必须自包含并带授权，顺序可换）：目标（交付什么）/ 输入（文件路径、范围、只读或可写）/ 约束（风格、工具、禁止事项）/ 验收口径（怎样算完成、要跑哪些检查）/ 输出格式（主 agent 直接能用的形式）/ 主动性授权（见下）。')
+    lines.push('')
+    lines.push('子智能体主动性（你若是被派活的帮手，同样遵守本段；主 agent 派活时要把这些写进 prompt 授权）：')
+    lines.push('- 接手就负责到底：交付的是可直接使用的成品或核验过的材料，不是最低限度的半成品；不要把能自己查清的问题原样丢回给主 agent。')
+    lines.push('- 自己补全上下文：先读 prompt 指明的文件、跑必要命令；在交付范围内自行拍板常规实现细节，只有真正改变目标、范围或成本边界时才回报询问。')
+    lines.push('- 自己验收：交付前对照验收口径自测（跑相关检查、逐项核对），回报「做了什么、证据/命令输出、未解决项或风险」。')
+    if (drive.selfRecruit !== false) {
+      lines.push('- 可自主再派活：遇到相邻的独立子块，小的自己顺手做；成块的独立活，若你的工具和权限允许，可自己再用 subagent / subagent_fork 开下一层帮手（命名带上层路径，如 lead/reviewer/checker），接手方必须拿到自包含 prompt 与验收口径；没有工具或授权就在结果里写明建议，由主 agent 派。')
+    } else {
+      lines.push('- 不要外派：主 agent 未授权你继续派活；遇到相邻的独立子块在结果里列出并建议主 agent 派。')
+    }
+    if (teamsArmed && drive.claimTasks !== false) {
+      lines.push('- 主动认领共享任务：轮到你推进时先 team_task_list({ unowned: true, ready: true }) 看有没有就绪且无主的任务；有就按最新 revision 调 team_task_update action: \'claim\' 认领后再干，完成后立刻 action: \'complete\'，不要等 Lead 逐条点名；任务有更新或发现新子块时 send_message 告知 Lead。')
+    }
+    lines.push('- 卡住先换路：同一路线连续两次没进展就换工具、换数据源或换实现；仍不行就带着已确认的约束和部分产出回报具体卡点，让主 agent 能直接接手。')
+  }
+
   if (typeof config.notes === 'string' && config.notes.trim() !== '') {
     lines.push('')
     lines.push(`用户附加要求：${config.notes.trim()}`)
@@ -622,9 +687,17 @@ function buildRoster({ home, config, llmModels = [], llmError = '' }) {
       const availability = readJson(path.join(dir.path, 'availability.json'))
       const settings = readJson(path.join(dir.path, 'settings.json'))
       const results = availability?.results && typeof availability.results === 'object' ? availability.results : {}
-      const ids = Array.isArray(catalog?.entries)
-        ? catalog.entries.filter(id => typeof id === 'string' && id !== '')
-        : Object.keys(results)
+      // Catalog entries are either bare model ids or objects carrying `id` (Our-Free-model v3.x);
+      // an older or absent catalog falls back to whatever the probe measured.
+      const ids = []
+      const names = new Map()
+      for (const entry of Array.isArray(catalog?.entries) ? catalog.entries : []) {
+        const id = typeof entry === 'string' ? entry.trim() : (typeof entry?.id === 'string' ? entry.id.trim() : '')
+        if (id === '' || ids.includes(id)) continue
+        ids.push(id)
+        if (typeof entry?.name === 'string' && entry.name.trim() !== '') names.set(id, entry.name)
+      }
+      if (ids.length === 0) for (const id of Object.keys(results)) ids.push(id)
       peers.push({
         name: dir.name,
         path: dir.path,
@@ -638,6 +711,7 @@ function buildRoster({ home, config, llmModels = [], llmError = '' }) {
         const verdict = results[id]
         const state = typeof verdict?.state === 'string' ? verdict.state : 'unknown'
         merge(make(dir.name, id, {
+          name: names.get(id),
           state,
           ttftMs: Number(verdict?.ttftMs ?? 0),
           detail: typeof verdict?.detail === 'string' ? verdict.detail : '',
@@ -830,6 +904,14 @@ function sanitizeConfig(patch, current, opts = {}) {
     if (patch.failover.maxRetry !== undefined) failover.maxRetry = clampCount(patch.failover.maxRetry, 0, 3, failover.maxRetry)
     if (patch.failover.fallback !== undefined) failover.fallback = normalizeFailoverFallback(patch.failover.fallback)
     next.failover = failover
+  }
+  if (patch.drive && typeof patch.drive === 'object') {
+    const drive = { ...(next.drive ?? DEFAULT_CONFIG.drive) }
+    if (typeof patch.drive.enabled === 'boolean') drive.enabled = patch.drive.enabled
+    if (patch.drive.minParallel !== undefined) drive.minParallel = clampInt(patch.drive.minParallel, 1, 8, drive.minParallel)
+    if (typeof patch.drive.selfRecruit === 'boolean') drive.selfRecruit = patch.drive.selfRecruit
+    if (typeof patch.drive.claimTasks === 'boolean') drive.claimTasks = patch.drive.claimTasks
+    next.drive = drive
   }
   if (patch.onboarding && typeof patch.onboarding === 'object') {
     next.onboarding = { seen: patch.onboarding.seen === true }

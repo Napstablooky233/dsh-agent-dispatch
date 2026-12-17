@@ -61,6 +61,16 @@
 | 已派出去的活绝不重复派 | an already-dispatched block is never dispatched twice | Guard against re-dispatching during a handover |
 | 换人先换模型 | switch the model before the member | Failover order: another model / another upstream first. Swapping members while keeping the same model repairs nothing, because the observed stall roots were upstream overload and a deprecated model |
 | 探活快照 | probe snapshot | The checked-helper list is one probe's snapshot: 「可用」 means the model answered then, not that it is not deprecated or throttled — a real call that fails means switching models |
+| 会话级开关 | per-session switch | Agent Teams in current DSH is turned on per conversation in the chat window under 「模型与推理等级 → 智能体团队协作」; `team_task_*` tools appear only while it is on. The plugin only injects policy and cannot flip it. **Do not write** "全局开关" |
+| Agent Teams 协作 | Agent Teams collaboration | Current DSH team model: a crew of standard `subagent`s (named by `name`, created in one batch) plus the shared task board `team_task_create` / `team_task_list` / `team_task_get` / `team_task_update`. The old `agent_teams_*` tools no longer exist in the policy text |
+| 共享任务板 | shared task board | The `team_task_*` tools. New tasks are unowned by default; readiness does not wake anyone, so after creating, reassigning or changing dependencies the lead must `send_message` the owner |
+| 主动性协议 | initiative protocol | Config block `drive`. Extra thrust on top of the dispatch rules for both sides: the lead dispatches before deep reading and has a parallel floor for the first wave; helpers get an initiative charter. **Do not write** "主动性提示词" |
+| 先派后读 | dispatch before deep reading | The lead's first batch of actions dispatches the most obvious independent block through `subagent` / `workflow` while its own locating reads start in the same batch |
+| 首轮并行下限 | parallel floor for the first wave | `drive.minParallel` (default 2, clamped 1–8). When N independent qualifying blocks exist, the first dispatch message sends at least `min(N, floor, maxHelpers, mode boundary)` blocks at once |
+| 子智能体主动性 | helper initiative | The charter carried by every helper prompt: finish the job, fill in context, self-verify and report evidence, optionally delegate further, claim shared tasks, and report a concrete blocker instead of stalling |
+| 主动性授权 | initiative authorization | The section of a dispatch prompt that authorizes a helper to act on its own; written into the prompt when the initiative protocol is on |
+| 自主再派活 | delegate further | `drive.selfRecruit` (default on). A helper may open its own next-level `subagent` / `subagent_fork` when tools and permissions allow, naming it with the parent path such as `lead/reviewer/checker` |
+| 主动认领共享任务 | claim shared tasks | `drive.claimTasks` (default on, only while `channels.teams` is on). A helper runs `team_task_list({ unowned: true, ready: true })`, claims with `team_task_update` `action: 'claim'` on the latest revision, then `action: 'complete'` when done |
 
 ### 2.1 Source tags as rendered in the UI
 
