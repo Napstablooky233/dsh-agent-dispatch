@@ -147,6 +147,11 @@ function eq(name, actual, expected, detail = '') {
   assert('sanitizeConfig notes truncated to 2000', cfg.notes.length === 2000)
 }
 {
+  const tail = '\uD83D\uDE00'
+  const cfg = sanitizeConfig({ notes: 'x'.repeat(1999) + tail + 'y' }, DEFAULT_CONFIG)
+  assert('sanitizeConfig notes never leaves a lone high surrogate', cfg.notes.length === 1999 && !/[\uD800-\uDBFF]$/.test(cfg.notes))
+}
+{
   const cfg = sanitizeConfig({ enabled: false }, DEFAULT_CONFIG)
   eq('sanitizeConfig enabled boolean', cfg.enabled, false)
 }
@@ -157,6 +162,20 @@ function eq(name, actual, expected, detail = '') {
 {
   const cfg = sanitizeConfig({ onboarding: { seen: 'yes' } }, DEFAULT_CONFIG)
   eq('sanitizeConfig onboarding non-boolean', cfg.onboarding.seen, false)
+}
+{
+  const previous = { ...DEFAULT_CONFIG, discover: { llm: true, siblings: false }, onboarding: { seen: true } }
+  const cfg = sanitizeConfig({ discover: { llm: false }, onboarding: {} }, previous)
+  eq('sanitizeConfig partial discover and onboarding patches preserve untouched fields', { discover: cfg.discover, onboarding: cfg.onboarding }, { discover: { llm: false, siblings: false }, onboarding: { seen: true } })
+}
+{
+  const legacy = { ...DEFAULT_CONFIG, version: 1, helpers: {}, primary: 'old-model' }
+  const cfg = sanitizeConfig({ helpers: { 'old-model': { enabled: true } }, primary: 'old-model' }, legacy)
+  assert('sanitizeConfig v1 bare helper and primary keys migrate', cfg.helpers['our-free-model:old-model']?.enabled === true && cfg.primary === 'our-free-model:old-model' && cfg.version === CONFIG_VERSION)
+}
+{
+  const cfg = sanitizeConfig({ helpers: { 'bare-v2': { enabled: true } } }, DEFAULT_CONFIG)
+  assert('sanitizeConfig non-migrating save drops bare helper keys', cfg.helpers['bare-v2'] === undefined && cfg.helpers['our-free-model:bare-v2'] === undefined)
 }
 
 // ===== config v3 shape =====
@@ -335,6 +354,8 @@ function eq(name, actual, expected, detail = '') {
     
     const modelC = roster.rows.find(r => r.key === 'fake-lane:model-c')
     assert('buildRoster peer model-c unknown', modelC?.state === 'unknown')
+    assert('buildRoster peer probe is not host-verified', modelA?.verified === false && modelB?.verified === false && modelC?.verified === false)
+    assert('buildRoster only llm enumeration marks rows verified', roster.rows.some(r => r.verified === true) && roster.rows.filter(r => r.verified === true).every(r => r.found.includes('llm')))
     
     // Assert: sources counts are correct
     assert('buildRoster sources.llm > 0', roster.sources.llm > 0)
@@ -402,6 +423,20 @@ function eq(name, actual, expected, detail = '') {
     assert('buildRoster falls back to probe keys when the catalog is absent', probed?.state === 'throttled')
     assert('buildRoster keeps latencyMs out of ttftMs', probed?.ttftMs === 0)
     assert('buildRoster counts probe-only models', roster.peers.find(p => p.name === 'probe-only')?.models === 1)
+
+    const hidden = buildRoster({
+      home: tmp,
+      config: { ...DEFAULT_CONFIG, discover: { llm: false, siblings: true }, helpers: {} },
+      llmModels: [{ provider: 'llm-provider', id: 'hidden-model', name: 'Hidden' }]
+    })
+    assert('buildRoster discover.llm=false skips cached llm enumeration', !hidden.rows.some(r => r.key === 'llm-provider:hidden-model') && hidden.sources.llm === 0 && hidden.live === false)
+
+    const shown = buildRoster({
+      home: tmp,
+      config: { ...DEFAULT_CONFIG, discover: { llm: true, siblings: false }, helpers: {} },
+      llmModels: [{ provider: 'llm-provider', id: 'hidden-model', name: 'Hidden' }]
+    })
+    assert('buildRoster discover.llm=true still enumerates and verifies', shown.rows.find(r => r.key === 'llm-provider:hidden-model')?.verified === true && shown.sources.llm === 1 && shown.live === true)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -580,7 +615,40 @@ function eq(name, actual, expected, detail = '') {
   const noRecruitText = renderPolicy({ ...askConfig, drive: { ...DEFAULT_CONFIG.drive, selfRecruit: false } }, fakeRoster)
   assert('renderPolicy selfRecruit off forbids nested dispatch', noRecruitText.includes('不要外派') && !noRecruitText.includes('可自主再派活'))
   const noClaimText = renderPolicy({ ...teamsConfig, drive: { ...DEFAULT_CONFIG.drive, claimTasks: false } }, fakeRoster)
-  assert('renderPolicy claimTasks off drops self-claim', noClaimText.includes('Agent Teams 协作') && !noClaimText.includes('主动认领共享任务：轮到你推进时'))
+  assert('renderPolicy claimTasks off drops every self-claim instruction', noClaimText.includes('Agent Teams 协作') && !noClaimText.includes('主动认领共享任务：轮到你推进时') && !noClaimText.includes("action: 'claim'") && !noClaimText.includes('队友主动性'))
+
+  const noChannelConfig = { ...askConfig, channels: { workflow: false, subagent: false, experts: false, teams: false }, drive: { ...DEFAULT_CONFIG.drive, enabled: true } }
+  const noChannelText = renderPolicy(noChannelConfig, fakeRoster)
+  assert('renderPolicy no channels degrades drive instead of pushing dispatch', noChannelText.includes('当前没有勾选任何帮手通道') && noChannelText.includes('主动性协议本轮不适用') && !noChannelText.includes('先派后读') && !noChannelText.includes('默认倾向是「派」') && !noChannelText.includes('首轮并行有下限') && !noChannelText.includes('实际派出去') && !noChannelText.includes('子智能体主动性') && noChannelText.includes('派活规则：'))
+  assert('renderPolicy no channels degrades base stance, mode rule and dispatch rules', noChannelText.includes('分工原则（仅作了解，本轮无通道不启用）') && noChannelText.includes('本轮没有勾选任何帮手通道：不调用 workflow、subagent、Agent Teams 或 Agency 专家') && !noChannelText.includes('低风险机械活') && !noChannelText.includes('先问我模式：把你扫出来的分工方案') && !noChannelText.includes('默认派给免费帮手') && !noChannelText.includes('省 token 的机理') && !noChannelText.includes('简单的活优先派出去'))
+  assert('renderPolicy no channels hides roster, call shapes, plan and failover instructions', noChannelText.includes('不列帮手模型与调用形参') && noChannelText.includes('动工前预估本轮不适用') && noChannelText.includes('超时改派本轮不适用') && !noChannelText.includes('勾选可用的帮手模型') && !noChannelText.includes('调用形参：{') && !noChannelText.includes('动工前预估（') && !noChannelText.includes('顺手就该派的信号') && !noChannelText.includes('派出去的那段时间') && !noChannelText.includes('用上面已勾选的通道并行') && !noChannelText.includes('卡住就换人（本轮要求）') && !noChannelText.includes('改派时把已确认的约束') && !noChannelText.includes('等待期间不要整轮空转'))
+  const noChannelPlanOffText = renderPolicy({ ...noChannelConfig, plan: { ...DEFAULT_CONFIG.plan, enabled: false }, failover: { ...DEFAULT_CONFIG.failover, enabled: false } }, fakeRoster)
+  assert('renderPolicy no channels plan and failover stay neutral when toggles are off', noChannelPlanOffText.includes('动工前预估本轮不适用') && noChannelPlanOffText.includes('超时改派本轮不适用') && !noChannelPlanOffText.includes('自行判断即可') && !noChannelPlanOffText.includes('不要改派'))
+  const noChannelAutoText = renderPolicy({ ...noChannelConfig, mode: 'auto' }, fakeRoster)
+  assert('renderPolicy no channels drive degradation holds in every active mode', noChannelAutoText.includes('主动性协议本轮不适用') && !noChannelAutoText.includes('先派后读') && !noChannelAutoText.includes('默认倾向是「派」') && !noChannelAutoText.includes('直接派模式：满足上面的条件就直接派'))
+  const noChannelProactiveText = renderPolicy({ ...noChannelConfig, mode: 'proactive' }, fakeRoster)
+  assert('renderPolicy no channels proactive label never tells the lead to dispatch', noChannelProactiveText.includes('模式：主动派') && noChannelProactiveText.includes('主动性协议本轮不适用') && !noChannelProactiveText.includes('低风险机械活') && !noChannelProactiveText.includes('先派后读'))
+
+  const teamsNoDriveText = renderPolicy({ ...teamsConfig, drive: { ...DEFAULT_CONFIG.drive, enabled: false } }, fakeRoster)
+  assert('renderPolicy drive off suppresses teams self-claim and helper charter', teamsNoDriveText.includes('Agent Teams 协作') && !teamsNoDriveText.includes('主动认领共享任务') && !teamsNoDriveText.includes("action: 'claim'") && !teamsNoDriveText.includes('队友主动性') && !teamsNoDriveText.includes('子智能体主动性') && teamsNoDriveText.includes("action: 'reassign'"))
+
+  assert('renderPolicy ask mode routes drive dispatch through user consent', askText.includes('先按先问我模式') && askText.includes('取得用户同意后再实际发起派活') && !askText.includes('能拆出合格块就实际发起派活'))
+  assert('renderPolicy proactive mode keeps direct drive wording', proactiveText.includes('能拆出合格块就实际发起派活') && !proactiveText.includes('先按先问我模式'))
+
+  const floorText = renderPolicy({ ...askConfig, mode: 'auto', drive: { ...DEFAULT_CONFIG.drive, minParallel: 2 } }, fakeRoster)
+  assert('renderPolicy parallel floor explains the N below floor case', floorText.includes('至少 2 块（N 不足 2 块时就 N 块全部发出，否则至少 2 块——也就是取 N、并行下限 2、并发上限 4 与当前模式成本边界的最小值'))
+
+  const expertsOnlyText = renderPolicy({ ...askConfig, channels: { workflow: false, subagent: false, experts: true, teams: false } }, fakeRoster)
+  assert('renderPolicy drive hints follow enabled channels', expertsOnlyText.includes('实际派出去（summon_expert / summon_experts）') && !expertsOnlyText.includes('subagent / workflow 帮手调用') && expertsOnlyText.includes('experts 就召唤多个专家') && !expertsOnlyText.includes('workflow 就在脚本里一次扇出'))
+
+  const dirtyConfig = { ...askConfig, maxHelpers: 'abc', minSteps: NaN, plan: { ...DEFAULT_CONFIG.plan, minBlocks: 2.9 }, failover: { ...DEFAULT_CONFIG.failover, waitSteps: NaN, maxRetry: 1.9 }, drive: { ...DEFAULT_CONFIG.drive, minParallel: NaN } }
+  const dirtyText = renderPolicy(dirtyConfig, fakeRoster)
+  assert('renderPolicy unsanitized numbers never render NaN or floats', !dirtyText.includes('NaN') && !dirtyText.includes('undefined') && dirtyText.includes('最多同时派 4 个帮手') && dirtyText.includes('超过 3 步') && dirtyText.includes('拆出 ≥ 2 块') && dirtyText.includes('你已经推进/等待了 6 步') && dirtyText.includes('同一个活最多改派 1 次') && dirtyText.includes('至少 2 块') && dirtyText.includes('并行下限 2') && dirtyText.includes('并发上限 4'))
+  const dirtyProactiveText = renderPolicy({ ...askConfig, mode: 'proactive', maxHelpers: NaN }, fakeRoster)
+  assert('renderPolicy proactive threshold survives invalid maxHelpers', dirtyProactiveText.includes('一次铺开超过 3 个帮手') && !dirtyProactiveText.includes('NaN'))
+  const highText = renderPolicy({ ...askConfig, mode: 'auto', maxHelpers: 100, drive: { ...DEFAULT_CONFIG.drive, minParallel: 99 } }, fakeRoster)
+  assert('renderPolicy clamps oversized maxHelpers and minParallel', highText.includes('最多同时派 8 个帮手') && highText.includes('至少 8 块') && highText.includes('并行下限 8') && highText.includes('并发上限 8'))
+  assert('renderPolicy invalid failover fallback reads as main', renderPolicy({ ...askConfig, failover: { ...DEFAULT_CONFIG.failover, fallback: 'not a key' } }, fakeRoster).includes('你（主 agent）自己接手做完，不要再外派'))
 }
 
 // ===== providerList =====

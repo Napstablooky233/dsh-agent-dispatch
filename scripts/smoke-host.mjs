@@ -83,12 +83,12 @@ const ctx = {
 
 /** One fake HTTP round-trip: the handler is the one the plugin registered into the fake webServer. */
 function call(method, route, options = {}) {
-  const handler = routes[0]?.handler
+  const handler = (options.routes ?? routes)[0]?.handler
   if (typeof handler !== 'function') throw new Error('插件没有注册路由处理器')
   return new Promise((resolve, reject) => {
     const req = new EventEmitter()
     req.method = method
-    req.url = `${API_PREFIX}${route}`
+    req.url = options.url !== undefined ? options.url : `${API_PREFIX}${route}`
     req.headers = { host: options.host ?? '127.0.0.1:3080' }
     req.destroy = () => {}
     const res = {
@@ -234,6 +234,9 @@ check('非 loopback 的 Host → 403（面板 API 只认本机）', remote.statu
 const badBody = await call('POST', '/config', { raw: '{ this is not json' })
 check('畸形请求体 → 500 且不崩（错误被兜住）', badBody.status === 500 && typeof json(badBody)?.error === 'string', `status=${badBody.status}`)
 
+const badUrl = await call('GET', '/health', { url: 'http://[::1' })
+check('畸形请求 URL → 500 且不崩（被 try 兜住）', badUrl.status === 500 && typeof json(badUrl)?.error === 'string', `status=${badUrl.status}`)
+
 const guided = await call('POST', '/config', { body: { patch: { onboarding: { seen: true } } } })
 const guidedHealth = json(await call('GET', '/health'))
 check('POST /config 能记下「引导已看过」', guided.status === 200 && guidedHealth?.onboardingSeen === true, `status=${guided.status} seen=${guidedHealth?.onboardingSeen}`)
@@ -245,6 +248,81 @@ check('POST /reset → 回到出厂默认（真替换：手填的帮手键也被
 const resetDisk = JSON.parse(fs.readFileSync(configPath, 'utf8'))
 check('落盘的默认配置同样不含手填键，且默认勾选数回到出厂值', resetDisk.helpers['fake-provider:custom-model'] === undefined && Object.values(resetDisk.helpers).filter(item => item?.enabled === true).length === 11, `armedOnDisk=${Object.values(resetDisk.helpers).filter(item => item?.enabled === true).length}`)
 check('POST /reset 也把 plan / failover / drive 恢复出厂（含被调过的门槛、兜底与主动性）', resetBody?.config?.plan?.minBlocks === 2 && resetBody?.config?.plan?.autoTeam === true && resetBody?.config?.failover?.waitSteps === 6 && resetBody?.config?.failover?.maxRetry === 1 && resetBody?.config?.failover?.fallback === 'main' && resetBody?.config?.drive?.enabled === true && resetBody?.config?.drive?.minParallel === 2 && resetBody?.config?.drive?.selfRecruit === true && resetBody?.config?.drive?.claimTasks === true, JSON.stringify({ plan: resetBody?.config?.plan, failover: resetBody?.config?.failover, drive: resetBody?.config?.drive }))
+
+const muted = await call('POST', '/config', { body: { patch: { channels: { workflow: false, subagent: false, experts: false, teams: false }, drive: { enabled: true } } } })
+const mutedText = sections[0].text()
+check('一个通道都不勾时，即使 drive 开着，策略也整体降级为不派活', muted.status === 200 && mutedText.includes('当前没有勾选任何帮手通道') && mutedText.includes('主动性协议本轮不适用') && mutedText.includes('分工原则（仅作了解，本轮无通道不启用）') && mutedText.includes('不列帮手模型与调用形参') && mutedText.includes('动工前预估本轮不适用') && mutedText.includes('超时改派本轮不适用') && !mutedText.includes('先派后读') && !mutedText.includes('默认倾向是「派」') && !mutedText.includes('首轮并行有下限') && !mutedText.includes('实际派出去') && !mutedText.includes('子智能体主动性') && !mutedText.includes('低风险机械活') && !mutedText.includes('默认派给免费帮手') && !mutedText.includes('勾选可用的帮手模型') && !mutedText.includes('调用形参：{') && !mutedText.includes('动工前预估（') && !mutedText.includes('顺手就该派的信号') && !mutedText.includes('用上面已勾选的通道并行') && !mutedText.includes('卡住就换人（本轮要求）'), `status=${muted.status}`)
+
+// ── Reentrant opportunistic fibers: a late service must still be picked up, and an old scope's cleanup must not tear down its replacement ──
+{
+  let activeScope = null
+  function makeScope() {
+    const scope = {
+      routes: [],
+      sections: [],
+      disposers: [],
+      active: true,
+      webServer: {
+        register(route) {
+          scope.routes.push(route)
+          return () => { const index = scope.routes.indexOf(route); if (index >= 0) scope.routes.splice(index, 1) }
+        },
+      },
+      systemPrompt: {
+        section(definition) {
+          scope.sections.push(definition)
+          return () => { const index = scope.sections.indexOf(definition); if (index >= 0) scope.sections.splice(index, 1) }
+        },
+      },
+      llm: {
+        listProviders() { return [] },
+        async listModels() { return [] },
+      },
+      dispose() {
+        scope.active = false
+        while (scope.disposers.length > 0) scope.disposers.pop()()
+      },
+    }
+    return scope
+  }
+  const first = makeScope()
+  const second = makeScope()
+  const fakeCtx = {
+    logger,
+    effect(fn) { return fn() },
+    inject(deps, scoped) {
+      const scope = activeScope
+      if (scope === null || !scope.active) return
+      const bag = {}
+      if (deps.includes('webServer')) bag.webServer = scope.webServer
+      if (deps.includes('systemPrompt')) bag.systemPrompt = scope.systemPrompt
+      if (deps.includes('llm')) bag.llm = scope.llm
+      scoped({
+        ...bag,
+        effect(fn) {
+          if (!scope.active) return undefined
+          const disposer = fn()
+          if (typeof disposer === 'function') scope.disposers.push(disposer)
+          return disposer
+        },
+      })
+    },
+    get() { return undefined },
+  }
+  activeScope = first
+  plugin.apply(fakeCtx, {})
+  const firstOk = first.routes.length === 1 && first.sections.length === 1
+  activeScope = second
+  plugin.apply(fakeCtx, {})
+  const secondOk = second.routes.length === 1 && second.sections.length === 1
+  check('机会式 fiber 重入：服务晚到后再次 apply 仍能注册路由与提示段（不再被 mounted 挡掉）', firstOk && secondOk, `first=${first.routes.length}/${first.sections.length} second=${second.routes.length}/${second.sections.length}`)
+  first.dispose()
+  const secondHealth = await call('GET', '/health', { routes: second.routes })
+  const secondHealthBody = json(secondHealth)
+  check('旧 scope 释放只清自己的注册，不影响替换后的服务与健康状态', first.routes.length === 0 && first.sections.length === 0 && second.routes.length === 1 && second.sections.length === 1 && secondHealth.status === 200 && secondHealthBody?.services?.webServer === true && secondHealthBody?.services?.systemPrompt === true && secondHealthBody?.services?.llm === true, `first=${first.routes.length}/${first.sections.length} second=${second.routes.length}/${second.sections.length} status=${secondHealth.status} services=${JSON.stringify(secondHealthBody?.services)}`)
+  second.dispose()
+  check('新 scope 释放后路由与提示段都摘干净', second.routes.length === 0 && second.sections.length === 0)
+}
 
 let disposeOk = true
 let disposeError = ''
