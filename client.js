@@ -2,12 +2,13 @@
  * dsh-agent-dispatch —— Agent Dispatch (browser half).
  *
  * Contributes a settings section (`settings.section` id `agent-dispatch`): on this one page, decide
- *   1. Whether to let other agents help (master switch + off/ask/auto tri-state);
+ *   1. Whether to let other agents help (master switch + four modes: off / ask / proactive / auto);
  *   2. Which channel to dispatch through (workflow fan-out / subagent single dispatch / Agency experts / Agent Teams);
  *   3. Which helper models may be used — the roster comes from three sources (host llm enumeration / sibling plugin
  *      probe state files / built-in reference + any manually-entered provider:model), with no dependency on any other plugin;
  *   4. How many at once, and how long a job must be to warrant dispatching;
- *   5. First-time users: a four-step onboarding guide + a "host adaptation" self-check explaining why each feature is or isn't present.
+ *   5. How the initiative protocol adds thrust (drive: parallel floor, helper self-recruitment, shared task claiming);
+ *   6. First-time users: a four-step onboarding guide + a "host adaptation" self-check explaining why each feature is or isn't present.
  *
  * `settings.onboarding` is a separate, compact card rather than the panel: the host mounts that slot in the
  * narrow sidebar column, and the panel's layout is built for the wide settings modal.
@@ -37,7 +38,7 @@ window.__ModuleLoader__.load({
         title: '帮手调度台',
         subtitle: '决定主 agent 要不要人帮忙、准谁上场',
         loading: '正在读取配置…',
-        loadFailed: '读不到插件后端',
+        loadFailed: '读不到插件后端：{message}',
         retry: '重试',
         on: '已开启',
         off: '已关闭',
@@ -160,13 +161,13 @@ window.__ModuleLoader__.load({
         drive: '主动分工',
         driveHint: '在派活规则之上再加一层推力：主 agent 先派后读、首轮并行有下限；同时授权子智能体自己推进、自己再派活、自己认领共享任务。',
         driveOn: '开启主动性协议',
-        driveOnHint: '关掉后只保留上面的基础规则与派活规则。',
+        driveOnHint: '关掉后只收起「主动性协议」这一块（先派后读、并行下限、派活模板与子智能体主动性）；上面的基础规则、派活规则与其它区块照常注入。',
         driveMinParallel: '首轮最少并行几块',
         driveMinParallelHint: '能拆出多块时，第一条消息里至少同时派出这么多块（1–8；不超过并发上限、实际块数与模式边界）。',
         driveSelfRecruit: '允许子智能体再派活',
-        driveSelfRecruitHint: '派活时在 prompt 里授权帮手：遇到独立子块可在权限与工具允许时自己再开下一层 subagent，或在 Agent Teams 任务板上新建任务。',
+        driveSelfRecruitHint: '派活时在 prompt 里授权帮手：遇到成块的独立活，可在权限与工具允许时自己再开下一层 subagent / subagent_fork（命名带上层路径）；勾选 Agent Teams 通道时，也可在任务板上新建任务并告知主 agent。',
         driveClaimTasks: '帮手主动认领共享任务',
-        driveClaimTasksHint: 'Agent Teams 开启后，帮手主动到任务板认领就绪且无主的任务，完成后自己标记完成并告知主 agent。',
+        driveClaimTasksHint: '勾选 Agent Teams 通道且会话里已打开团队协作时生效：帮手自己认领任务板上就绪且无主的任务，完成后标记完成并告知主 agent。',
         teamsSessionNote: '新版本的 Agent Teams 是会话级开关：请到对话视窗的「模型与推理等级 → 智能体团队协作」里打开；插件只注入策略，不能替你切换。这里勾选只是允许你的主 agent 在策略边界内使用团队协作。',
       },
       en: {
@@ -174,7 +175,7 @@ window.__ModuleLoader__.load({
         title: 'Agent dispatch',
         subtitle: 'Decide whether other agents help — and which ones may',
         loading: 'Loading configuration…',
-        loadFailed: 'Plugin backend unreachable',
+        loadFailed: 'Plugin backend unreachable: {message}',
         retry: 'Retry',
         on: 'On',
         off: 'Off',
@@ -297,14 +298,14 @@ window.__ModuleLoader__.load({
         drive: 'Initiative protocol',
         driveHint: 'Extra thrust on top of the dispatch rules: the lead dispatches before deep reading and has a parallel floor for the first wave; helpers are authorized to push work forward, delegate further, and claim shared tasks.',
         driveOn: 'Enable the initiative protocol',
-        driveOnHint: 'Off keeps only the basic rules above and the dispatch rules.',
+        driveOnHint: 'Off removes only the initiative protocol block (dispatch before reading, parallel floor, prompt template, helper initiative); the basic and dispatch rules above and the other sections stay in force.',
         driveMinParallel: 'Parallel floor for the first wave',
         driveMinParallelHint: 'When several blocks exist, this many go out in one message at once (1–8; capped by the concurrency limit, the real block count and the mode boundary).',
         driveSelfRecruit: 'Helpers may delegate further',
-        driveSelfRecruitHint: 'The dispatch prompt authorizes a helper to spin up its own next-level subagent when a tool and permission allow it, or to create a task on the Agent Teams board.',
+        driveSelfRecruitHint: 'The dispatch prompt lets a helper spin up its own next-level subagent or subagent_fork when its tools and permissions allow (named with the lead path); with the Agent Teams channel checked, it may also create a task on the board and tell the lead.',
         driveClaimTasks: 'Helpers claim shared tasks themselves',
-        driveClaimTasksHint: 'With Agent Teams on, helpers claim ready unowned tasks on the board by themselves and mark them complete when done.',
-        teamsSessionNote: 'In current DSH, Agent Teams is a per-session switch: turn it on in the conversation window under 模型与推理等级 (model & reasoning) → 智能体团队协作 (Agent Teams). The plugin only injects policy and cannot flip it; checking this box merely allows the lead to use teams within your policy.',
+        driveClaimTasksHint: 'Takes effect when the Agent Teams channel is checked and teams are on in the session: helpers claim ready, unowned tasks on the board themselves, then mark them complete and tell the lead.',
+        teamsSessionNote: 'In current DSH, Agent Teams is a per-session switch: turn it on in the conversation window under Model & reasoning → Agent Teams. The plugin only injects policy and cannot flip it; checking this box merely allows the lead to use teams within your policy.',
       },
     }
 
@@ -335,6 +336,7 @@ window.__ModuleLoader__.load({
    container moves it onto its own line instead of squeezing it to one character per line. */
 .ad_sub.ad_grow{flex:1 1 200px}
 .ad_switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;border:0;background:transparent;padding:0;font:inherit;color:inherit}
+.ad_switch:disabled{opacity:.55;cursor:default}
 .ad_switch i{width:34px;height:20px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);position:relative;transition:background .16s ease,border-color .16s ease;flex:none}
 .ad_switch i::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-label-secondary);transition:transform .16s ease,background .16s ease}
 .ad_switch[aria-checked="true"] i{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}
@@ -436,6 +438,21 @@ window.__ModuleLoader__.load({
     function same(a, b) {
       try { return JSON.stringify(a) === JSON.stringify(b) } catch { return true }
     }
+    /**
+     * Parse a numeric form value into an integer inside [min, max]. Empty, non-numeric or non-finite input
+     * keeps the previous value, so a cleared or malformed field never puts NaN / null into the draft or payload.
+     */
+    function clampNumber(raw, min, max, fallback) {
+      const previous = Number(fallback)
+      const safeFallback = Math.max(min, Math.min(max, Number.isFinite(previous) ? Math.round(previous) : min))
+      if (raw === null || raw === undefined || String(raw).trim() === '') return safeFallback
+      const value = Number(raw)
+      if (!Number.isFinite(value)) return safeFallback
+      return Math.max(min, Math.min(max, Math.round(value)))
+    }
+    const PLAN_FALLBACK = { enabled: true, minBlocks: 2, autoTeam: true }
+    const FAIL_FALLBACK = { enabled: true, waitSteps: 6, maxRetry: 1, fallback: 'main' }
+    const DRIVE_FALLBACK = { enabled: true, minParallel: 2, selfRecruit: true, claimTasks: true }
     /** Helper key provider:model → two segments (same rule as the host half's splitKey). */
     function splitKey(key) {
       const text = String(key ?? '')
@@ -508,7 +525,7 @@ window.__ModuleLoader__.load({
         try {
           const next = await api('/reset', { method: 'POST', body: '{}' })
           adopt(next)
-          flash('ok', t('save.ok'))
+          flash(next.writeError ? 'warn' : 'ok', next.writeError ? t('save.warn') : t('save.ok'))
         } catch (e) {
           flash('err', t('save.fail').replace('{message}', String(e?.message ?? e)))
         } finally { setBusy('') }
@@ -540,8 +557,8 @@ window.__ModuleLoader__.load({
       }, [adopt, draft, flash, t])
 
       const patch = useCallback(part => { setDraft(current => ({ ...current, ...part })) }, [])
-      const patchNested = useCallback((key, id, value) => {
-        setDraft(current => ({ ...current, [key]: { ...(current[key] ?? {}), [id]: value } }))
+      const patchNested = useCallback((key, id, value, fallback) => {
+        setDraft(current => ({ ...current, [key]: { ...(fallback ?? {}), ...(current[key] ?? {}), [id]: value } }))
       }, [])
 
       const dirty = useMemo(() => (data && draft ? !same(data.config, draft) : false), [data, draft])
@@ -549,7 +566,7 @@ window.__ModuleLoader__.load({
       if (error !== '') {
         return h('div', { className: 'ad_root' },
           h('div', { className: 'ad_callout' },
-            h('span', null, `${t('loadFailed')}：${error}`),
+            h('span', null, t('loadFailed').replace('{message}', error)),
             h('button', { type: 'button', className: 'ad_btn', onClick: () => { void load() } }, t('retry'))))
       }
       if (!data || !draft) {
@@ -742,13 +759,13 @@ window.__ModuleLoader__.load({
               h('span', null, t('concurrency')),
               h('input', {
                 type: 'number', min: 1, max: 8, className: 'ad_input', value: draft.maxHelpers,
-                onChange: event => patch({ maxHelpers: Number(event.target.value) }),
+                onChange: event => patch({ maxHelpers: clampNumber(event.target.value, 1, 8, draft.maxHelpers ?? 4) }),
               })),
             h('label', { className: 'ad_field' },
               h('span', null, t('minSteps')),
               h('input', {
                 type: 'number', min: 1, max: 20, className: 'ad_input', value: draft.minSteps,
-                onChange: event => patch({ minSteps: Number(event.target.value) }),
+                onChange: event => patch({ minSteps: clampNumber(event.target.value, 1, 20, draft.minSteps ?? 3) }),
               }))),
           h('div', { className: 'ad_row' },
             h(Toggle, { checked: draft.longTaskOnly === true, disabled: !off, onChange: value => patch({ longTaskOnly: value }), label: t('longTaskOnly') }),
@@ -761,28 +778,28 @@ window.__ModuleLoader__.load({
             }))))
 
       // 5) Pre-flight estimate: whether to spend a sentence deciding before any work starts
-      const planCfg = draft.plan ?? { enabled: true, minBlocks: 2, autoTeam: true }
+      const planCfg = draft.plan ?? PLAN_FALLBACK
       const teamsArmed = draft.channels?.teams === true
       const planSec = h('div', { className: 'ad_sec' },
         h('div', { className: 'ad_sechead' }, h('h3', null, t('plan')), h('span', { className: 'ad_sechint' }, t('planHint'))),
         h('div', { className: `ad_card ${off ? '' : 'ad_off'}` },
           h('div', { className: 'ad_row' },
-            h(Toggle, { checked: planCfg.enabled !== false, disabled: !off, onChange: value => patchNested('plan', 'enabled', value), label: t('planOn') }),
+            h(Toggle, { checked: planCfg.enabled !== false, disabled: !off, onChange: value => patchNested('plan', 'enabled', value, PLAN_FALLBACK), label: t('planOn') }),
             h('span', { className: 'ad_grow ad_sub' }, t('planOnHint'))),
           h('div', { className: 'ad_grid' },
             h('label', { className: 'ad_field' },
               h('span', null, t('planMinBlocks')),
               h('input', {
                 type: 'number', min: 2, max: 8, className: 'ad_input', value: planCfg.minBlocks, disabled: !off,
-                onChange: event => patchNested('plan', 'minBlocks', Number(event.target.value)),
+                onChange: event => patchNested('plan', 'minBlocks', clampNumber(event.target.value, 2, 8, planCfg.minBlocks ?? 2), PLAN_FALLBACK),
               }),
               h('span', null, t('planMinBlocksHint')))),
           h('div', { className: 'ad_row' },
-            h(Toggle, { checked: planCfg.autoTeam !== false, disabled: !off || !teamsArmed, onChange: value => patchNested('plan', 'autoTeam', value), label: t('planAutoTeam') }),
+            h(Toggle, { checked: planCfg.autoTeam !== false, disabled: !off || !teamsArmed, onChange: value => patchNested('plan', 'autoTeam', value, PLAN_FALLBACK), label: t('planAutoTeam') }),
             h('span', { className: 'ad_grow ad_sub' }, teamsArmed ? t('planAutoTeamHint') : t('planAutoTeamLocked')))))
 
       // 6) Stall failover: what the main agent does when a helper stops producing
-      const failCfg = draft.failover ?? { enabled: true, waitSteps: 6, maxRetry: 1, fallback: 'main' }
+      const failCfg = draft.failover ?? FAIL_FALLBACK
       const fallbackKey = failCfg.fallback ?? 'main'
       const fallbackOptions = [...new Set([
         'main',
@@ -793,53 +810,53 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ad_sechead' }, h('h3', null, t('failTitle')), h('span', { className: 'ad_sechint' }, t('failHint'))),
         h('div', { className: `ad_card ${off ? '' : 'ad_off'}` },
           h('div', { className: 'ad_row' },
-            h(Toggle, { checked: failCfg.enabled !== false, disabled: !off, onChange: value => patchNested('failover', 'enabled', value), label: t('failOn') }),
+            h(Toggle, { checked: failCfg.enabled !== false, disabled: !off, onChange: value => patchNested('failover', 'enabled', value, FAIL_FALLBACK), label: t('failOn') }),
             h('span', { className: 'ad_grow ad_sub' }, t('failOnHint'))),
           h('div', { className: 'ad_grid' },
             h('label', { className: 'ad_field' },
               h('span', null, t('failWait')),
               h('input', {
                 type: 'number', min: 1, max: 50, className: 'ad_input', value: failCfg.waitSteps, disabled: !off,
-                onChange: event => patchNested('failover', 'waitSteps', Number(event.target.value)),
+                onChange: event => patchNested('failover', 'waitSteps', clampNumber(event.target.value, 1, 50, failCfg.waitSteps ?? 6), FAIL_FALLBACK),
               }),
               h('span', null, t('failWaitHint'))),
             h('label', { className: 'ad_field' },
               h('span', null, t('failRetry')),
               h('input', {
                 type: 'number', min: 0, max: 3, className: 'ad_input', value: failCfg.maxRetry, disabled: !off,
-                onChange: event => patchNested('failover', 'maxRetry', Number(event.target.value)),
+                onChange: event => patchNested('failover', 'maxRetry', clampNumber(event.target.value, 0, 3, failCfg.maxRetry ?? 1), FAIL_FALLBACK),
               }),
               h('span', null, t('failRetryHint'))),
             h('label', { className: 'ad_field' },
               h('span', null, t('failFallback')),
               h('select', {
                 className: 'ad_select', value: fallbackKey, disabled: !off,
-                onChange: event => patchNested('failover', 'fallback', event.target.value),
+                onChange: event => patchNested('failover', 'fallback', event.target.value, FAIL_FALLBACK),
               }, fallbackOptions.map(key => h('option', { key, value: key }, key === 'main' ? t('failFallbackMain') : key))),
               h('span', null, t('failFallbackHint'))))))
 
       // 7) Initiative protocol: parallel floor, helper self-recruitment, shared task claiming
-      const driveCfg = draft.drive ?? { enabled: true, minParallel: 2, selfRecruit: true, claimTasks: true }
+      const driveCfg = draft.drive ?? DRIVE_FALLBACK
       const driveLocked = !off || driveCfg.enabled === false
       const driveSec = h('div', { className: 'ad_sec' },
         h('div', { className: 'ad_sechead' }, h('h3', null, t('drive')), h('span', { className: 'ad_sechint' }, t('driveHint'))),
         h('div', { className: `ad_card ${off ? '' : 'ad_off'}` },
           h('div', { className: 'ad_row' },
-            h(Toggle, { checked: driveCfg.enabled !== false, disabled: !off, onChange: value => patchNested('drive', 'enabled', value), label: t('driveOn') }),
+            h(Toggle, { checked: driveCfg.enabled !== false, disabled: !off, onChange: value => patchNested('drive', 'enabled', value, DRIVE_FALLBACK), label: t('driveOn') }),
             h('span', { className: 'ad_grow ad_sub' }, t('driveOnHint'))),
           h('div', { className: 'ad_grid' },
             h('label', { className: 'ad_field' },
               h('span', null, t('driveMinParallel')),
-              h('input', { type: 'number', min: 1, max: 8, className: 'ad_input', value: driveCfg.minParallel, disabled: driveLocked, onChange: event => patchNested('drive', 'minParallel', Number(event.target.value)) }),
+              h('input', { type: 'number', min: 1, max: 8, className: 'ad_input', value: driveCfg.minParallel, disabled: driveLocked, onChange: event => patchNested('drive', 'minParallel', clampNumber(event.target.value, 1, 8, driveCfg.minParallel ?? 2), DRIVE_FALLBACK) }),
               h('span', null, t('driveMinParallelHint')))),
           h('div', { className: 'ad_row' },
-            h(Toggle, { checked: driveCfg.selfRecruit !== false, disabled: driveLocked, onChange: value => patchNested('drive', 'selfRecruit', value), label: t('driveSelfRecruit') }),
+            h(Toggle, { checked: driveCfg.selfRecruit !== false, disabled: driveLocked, onChange: value => patchNested('drive', 'selfRecruit', value, DRIVE_FALLBACK), label: t('driveSelfRecruit') }),
             h('span', { className: 'ad_grow ad_sub' }, t('driveSelfRecruitHint'))),
           h('div', { className: 'ad_row' },
-            h(Toggle, { checked: driveCfg.claimTasks !== false, disabled: driveLocked, onChange: value => patchNested('drive', 'claimTasks', value), label: t('driveClaimTasks') }),
+            h(Toggle, { checked: driveCfg.claimTasks !== false, disabled: driveLocked, onChange: value => patchNested('drive', 'claimTasks', value, DRIVE_FALLBACK), label: t('driveClaimTasks') }),
             h('span', { className: 'ad_grow ad_sub' }, t('driveClaimTasksHint')))))
 
-      // 7) Actions + preview
+      // 8) Actions + preview
       const actions = h('div', { className: 'ad_actions' },
         h('button', { type: 'button', className: 'ad_btn primary', disabled: busy === 'save', onClick: () => { void save() } },
           busy === 'save' ? t('saving') : t('save')),
