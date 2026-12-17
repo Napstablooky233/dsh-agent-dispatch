@@ -2,12 +2,14 @@
  * Browser half smoke test — no browser, no React installed, yet still runs the Panel's render body for real.
  *
  * Why this layer is needed: `node --check` only proves syntax passes, and `selftest`/`smoke-host`
- * don't execute a single byte of the browser half's 700+ lines. What users see is exactly this half —
+ * don't execute a single byte of the browser half. What users see is exactly this half —
  * if it crashes on start, the panel is blank. Here, stub React (a mini hooks runtime) + the **real**
- * /summary data produced by the host half's apply() are used to render through three states —
- * loading → data → guide seen — asserting the rendering tree contains everything it should.
+ * /summary data produced by the host half's apply() are used to render through loading → data →
+ * guide seen → tuned/locked states, then drive the v4 controls and save/reset flows against the real
+ * host route handlers, asserting the rendering tree and the persisted config are what they should be.
  *
- * Safety: DSH_HOME points at a temporary directory, never touching the real config; no files written.
+ * Safety: DSH_HOME points at a temporary directory, never touching the real config; every write lands
+ * in that temporary directory and is removed at the end.
  *
  * Run: node scripts/smoke-client.mjs
  */
@@ -182,10 +184,27 @@ function findAll(node, predicate, out = []) {
 let spec
 globalThis.window = { __ModuleLoader__: { load(candidate) { spec = candidate } } }
 const fetched = []
+let forcedResetResponse = null
+const fakeResponse = (status, text) => ({ ok: status >= 200 && status < 300, status, async text() { return text } })
 globalThis.fetch = async (url, options = {}) => {
-  fetched.push({ url, method: options.method ?? 'GET' })
-  if (url === `${API_PREFIX}/summary`) return { ok: true, status: 200, async text() { return JSON.stringify(summary) } }
-  return { ok: false, status: 404, async text() { return JSON.stringify({ error: 'not found' }) } }
+  const method = options.method ?? 'GET'
+  let body
+  try { body = typeof options.body === 'string' && options.body !== '' ? JSON.parse(options.body) : undefined } catch { body = undefined }
+  fetched.push({ url, method, body })
+  if (url === `${API_PREFIX}/summary`) return fakeResponse(200, JSON.stringify(summary))
+  const route = url.startsWith(API_PREFIX) ? url.slice(API_PREFIX.length) : ''
+  if (route === '/reset' && method === 'POST' && forcedResetResponse) {
+    const text = JSON.stringify(forcedResetResponse)
+    forcedResetResponse = null
+    return fakeResponse(200, text)
+  }
+  if (['/config', '/reset', '/rescan'].includes(route) && method === 'POST') {
+    // Same real host route handlers the browser would hit, so the panel adopts the host's sanitized
+    // response and the payload/persistence checks below are not assertions against a mock shape.
+    const origin = await call(method, route, { body: body ?? {} })
+    return fakeResponse(origin.status, origin.body)
+  }
+  return fakeResponse(404, JSON.stringify({ error: 'not found' }))
 }
 
 await import(new URL('../client.js', import.meta.url))
@@ -229,6 +248,10 @@ const dictionaries = dicts[NS]
 const zhKeys = Object.keys(dictionaries?.zh ?? {})
 const enKeys = Object.keys(dictionaries?.en ?? {})
 check('注册 zh/en 字典且键完全相同', zhKeys.length > 60 && zhKeys.length === enKeys.length && zhKeys.every(key => key in (dictionaries?.en ?? {})), `zh=${zhKeys.length} en=${enKeys.length}`)
+const cjk = /[\u3400-\u9fff]/
+const englishLeaks = enKeys.filter(key => cjk.test(String(dictionaries.en[key])))
+check('英文词典不含中文 UI 标签泄漏', englishLeaks.length === 0, englishLeaks.join(', '))
+check('设置面板与引导槽各只注册一次（不重复贡献、不重复渲染根节点）', registered.filter(item => item.definition.name === 'settings.section').length === 1 && registered.filter(item => item.definition.name === 'settings.onboarding').length === 1, `registered=${registered.map(item => item.definition.name).join(',')}`)
 
 // ── Render three passes ─────────────────────────────────────────────────────────
 const props = { t: key => (dictionaries?.zh ?? {})[key] ?? key }
@@ -326,6 +349,202 @@ const lockedDriveSelfRecruit = findSwitch(fifth.tree, dictionaries.zh.driveSelfR
 const lockedDriveClaimTasks = findSwitch(fifth.tree, dictionaries.zh.driveClaimTasks)
 check('关闭主动性协议后首轮并行输入与两个子开关全部禁用', lockedDriveInput?.props?.disabled === true && lockedDriveSelfRecruit?.props?.disabled === true && lockedDriveClaimTasks?.props?.disabled === true, JSON.stringify({ input: lockedDriveInput?.props?.disabled, self: lockedDriveSelfRecruit?.props?.disabled, claim: lockedDriveClaimTasks?.props?.disabled }))
 summary.config.drive = { enabled: true, minParallel: 3, selfRecruit: false, claimTasks: true }
+
+// ── Interaction regressions: real host routes, draft linkage, numeric clamping, save payload, reset ──
+// The mini hooks runtime runs the mount effect after every renderOnce, so everything inside this
+// block stays synchronous until a request must settle: each handler call is followed by a synchronous
+// re-render, and only save/reset await tick() for the real host response to come back.
+const findButton = (tree, label) => findAll(tree, node => node.type === 'button' && collectText(node).join(' ').includes(label))[0]
+const findStatusNode = tree => findAll(tree, node => typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('ad_status'))[0]
+const previewText = tree => findAll(tree, node => node.type === 'pre' && node.props?.className === 'ad_pre')[0]?.children?.join('') ?? ''
+const configPath = path.join(home, 'agent-dispatch', 'config.json')
+
+hooks = []
+let panelRenders = 0
+const renderPanel = () => { panelRenders += 1; return renderOnce(section.render, props) }
+renderPanel()
+await tick()
+let cur = renderPanel()
+check('重新挂载后读到宿主上已调过的 v4 配置（drive / plan / failover / teams）',
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.['aria-checked'] === 'true' &&
+  Number(findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.value) === 3 &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.['aria-checked'] === 'false' &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.['aria-checked'] === 'true' &&
+  collectText(cur.tree).join(' ').includes(dictionaries.zh.teamsSessionNote))
+
+findSwitch(cur.tree, dictionaries.zh.driveOn).props.onClick()
+cur = renderPanel()
+check('交互：关闭主动性协议总开关，首轮并行输入与两个子开关立即禁用且出现未保存提示',
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.['aria-checked'] === 'false' &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === true &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.disabled === true &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.disabled === true &&
+  collectText(cur.tree).join(' ').includes(dictionaries.zh.dirty) &&
+  findSwitch(cur.tree, dictionaries.zh.master)?.props?.['aria-checked'] === 'true')
+check('交互：关掉主动性协议不影响建队门槛 / 等待步数输入的可编辑性',
+  findNumberField(cur.tree, dictionaries.zh.planMinBlocks)?.props?.disabled === false &&
+  findNumberField(cur.tree, dictionaries.zh.failWait)?.props?.disabled === false)
+
+findSwitch(cur.tree, dictionaries.zh.driveOn).props.onClick()
+cur = renderPanel()
+check('交互：重新打开主动性协议，输入与两个子开关恢复可编辑且不丢原值',
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.['aria-checked'] === 'true' &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === false &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.value === 3 &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.disabled === false &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.disabled === false &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.['aria-checked'] === 'false')
+
+findSwitch(cur.tree, dictionaries.zh.master).props.onClick()
+cur = renderPanel()
+check('交互：总开关关闭时主动性协议总开关与子控件一起锁定',
+  findSwitch(cur.tree, dictionaries.zh.master)?.props?.['aria-checked'] === 'false' &&
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.disabled === true &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === true &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.disabled === true &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.disabled === true)
+
+findSwitch(cur.tree, dictionaries.zh.master).props.onClick()
+cur = renderPanel()
+check('交互：总开关重新打开后主动性协议恢复可编辑',
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.disabled === false &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === false &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.disabled === false)
+
+const modeButton = (tree, key) => findAll(tree, node => node.props?.className === 'ad_seg')[0].children.find(node => (node.children ?? []).join('') === dictionaries.zh[`mode.${key}`])
+modeButton(cur.tree, 'off').props.onClick()
+cur = renderPanel()
+check('交互：模式切到关闭后主动性协议也锁定（总开关仍勾选）',
+  modeButton(cur.tree, 'off')?.props?.['aria-pressed'] === 'true' &&
+  findSwitch(cur.tree, dictionaries.zh.master)?.props?.['aria-checked'] === 'true' &&
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.disabled === true &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === true &&
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.disabled === true &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.disabled === true)
+
+modeButton(cur.tree, 'proactive').props.onClick()
+cur = renderPanel()
+check('交互：切回主动派模式后主动性协议恢复可编辑',
+  modeButton(cur.tree, 'proactive')?.props?.['aria-pressed'] === 'true' &&
+  findSwitch(cur.tree, dictionaries.zh.driveOn)?.props?.disabled === false &&
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === false)
+
+const setNumber = (label, value) => {
+  findNumberField(cur.tree, label).props.onChange({ target: { value } })
+  cur = renderPanel()
+  return Number(findNumberField(cur.tree, label)?.props?.value)
+}
+const driveValues = ['99', '0', '', 'abc', '4.6', '5'].map(value => [value, setNumber(dictionaries.zh.driveMinParallel, value)])
+check('交互：首轮并行下限输入夹取到 1–8，空值 / 非数字保留旧值且四舍五入为整数',
+  JSON.stringify(driveValues) === JSON.stringify([['99', 8], ['0', 1], ['', 1], ['abc', 1], ['4.6', 5], ['5', 5]]), JSON.stringify(driveValues))
+const concurrencyValues = ['99', 'abc', '4'].map(value => [value, setNumber(dictionaries.zh.concurrency, value)])
+check('交互：并发上限同样夹取到 1–8，非数字不清空也不产生 NaN',
+  JSON.stringify(concurrencyValues) === JSON.stringify([['99', 8], ['abc', 8], ['4', 4]]), JSON.stringify(concurrencyValues))
+
+findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit).props.onClick()
+cur = renderPanel()
+findSwitch(cur.tree, dictionaries.zh.driveClaimTasks).props.onClick()
+cur = renderPanel()
+check('交互：子开关可独立切换（再派活开 / 认领关）',
+  findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.['aria-checked'] === 'true' &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.['aria-checked'] === 'false')
+const noNaNText = collectText(cur.tree).join(' ')
+check('交互：夹取后的面板不出现 NaN / null / undefined 文案', !/\bNaN\b/.test(noNaNText) && !noNaNText.includes('undefined'), noNaNText.slice(0, 80))
+
+const saveButton = findButton(cur.tree, dictionaries.zh.save)
+const beforeSaveConfig = structuredClone(summary.config)
+saveButton.props.onClick()
+await tick()
+const savedTree = renderPanel()
+const saveRequest = [...fetched].reverse().find(item => item.url === `${API_PREFIX}/config` && item.method === 'POST')
+const savedPatch = saveRequest?.body?.patch
+check('保存 payload：POST /config 带完整 patch，drive 包含 enabled / minParallel(5) / selfRecruit(true) / claimTasks(false)',
+  savedPatch?.drive?.enabled === true && savedPatch?.drive?.minParallel === 5 && savedPatch?.drive?.selfRecruit === true && savedPatch?.drive?.claimTasks === false,
+  JSON.stringify(savedPatch?.drive))
+check('保存 payload：不丢其它字段，channels / helpers / plan / failover / notes 等原样保留',
+  savedPatch && Object.keys(beforeSaveConfig).every(key => key in savedPatch) &&
+  ['version', 'enabled', 'mode', 'peer', 'discover', 'channels', 'helpers', 'primary', 'maxHelpers', 'minSteps', 'longTaskOnly', 'plan', 'failover'].every(key => JSON.stringify(savedPatch[key]) === JSON.stringify(beforeSaveConfig[key])) &&
+  JSON.stringify(savedPatch.plan) === JSON.stringify({ enabled: true, minBlocks: 4, autoTeam: true }) &&
+  JSON.stringify(savedPatch.failover) === JSON.stringify({ enabled: true, waitSteps: 12, maxRetry: 2, fallback: 'our-free-model:big-pickle' }),
+  JSON.stringify({ keys: Object.keys(savedPatch ?? {}), plan: savedPatch?.plan, failover: savedPatch?.failover }))
+
+const liveAfterSave = JSON.parse((await call('GET', '/summary')).body)
+const diskAfterSave = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+check('保存落盘：宿主配置与临时 config.json 都写入 drive 的新值，其它字段未被覆盖',
+  liveAfterSave.config.drive.enabled === true && liveAfterSave.config.drive.minParallel === 5 &&
+  liveAfterSave.config.drive.selfRecruit === true && liveAfterSave.config.drive.claimTasks === false &&
+  JSON.stringify(diskAfterSave.drive) === JSON.stringify({ enabled: true, minParallel: 5, selfRecruit: true, claimTasks: false }) &&
+  JSON.stringify(diskAfterSave.plan) === JSON.stringify({ enabled: true, minBlocks: 4, autoTeam: true }) &&
+  JSON.stringify(diskAfterSave.failover) === JSON.stringify({ enabled: true, waitSteps: 12, maxRetry: 2, fallback: 'our-free-model:big-pickle' }) &&
+  diskAfterSave.channels.teams === true && diskAfterSave.maxHelpers === 4,
+  JSON.stringify(diskAfterSave.drive))
+check('保存后状态同步：采纳宿主返回的配置（无未保存提示），状态显示已保存',
+  findNumberField(savedTree.tree, dictionaries.zh.driveMinParallel)?.props?.value === 5 &&
+  findSwitch(savedTree.tree, dictionaries.zh.driveSelfRecruit)?.props?.['aria-checked'] === 'true' &&
+  findSwitch(savedTree.tree, dictionaries.zh.driveClaimTasks)?.props?.['aria-checked'] === 'false' &&
+  !collectText(savedTree.tree).join(' ').includes(dictionaries.zh.dirty) &&
+  findStatusNode(savedTree.tree)?.children?.join('') === dictionaries.zh['save.ok'] &&
+  findStatusNode(savedTree.tree)?.props?.className?.includes('ok'),
+  JSON.stringify({ status: collectText(findStatusNode(savedTree.tree) ?? {}).join(''), dirty: collectText(savedTree.tree).join(' ').includes(dictionaries.zh.dirty) }))
+check('保存后预览 = 宿主 renderPolicy 新文本（由宿主返回，不是前端自行拼接）',
+  previewText(savedTree.tree) === liveAfterSave.preview &&
+  liveAfterSave.preview.includes('并行下限 4') &&
+  liveAfterSave.preview.includes('并发上限 4') &&
+  liveAfterSave.preview.includes('可自主再派活') &&
+  !liveAfterSave.preview.includes('主动认领共享任务') &&
+  previewText(savedTree.tree) !== summary.preview,
+  JSON.stringify({ same: previewText(savedTree.tree) === liveAfterSave.preview, floorCapped: liveAfterSave.preview.includes('并行下限 4'), selfRecruit: liveAfterSave.preview.includes('可自主再派活'), claimAbsent: !liveAfterSave.preview.includes('主动认领共享任务'), differsOld: previewText(savedTree.tree) !== summary.preview }))
+
+// ── Reset: restore factory defaults (drive back to on / 2 / on / on) and surface write failures ──
+Object.assign(summary, structuredClone(liveAfterSave))
+renderPanel() // start a fresh /summary read that carries the updated snapshot; the earlier pending read still carries the old one
+await tick()
+cur = renderPanel()
+const resetButton = findButton(cur.tree, dictionaries.zh.reset)
+check('重置前：面板仍显示已保存的 drive 值（5 / 再派活开 / 认领关）',
+  findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.value === 5 &&
+  findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.['aria-checked'] === 'false',
+  JSON.stringify({ min: findNumberField(cur.tree, dictionaries.zh.driveMinParallel)?.props?.value, self: findSwitch(cur.tree, dictionaries.zh.driveSelfRecruit)?.props?.['aria-checked'], claim: findSwitch(cur.tree, dictionaries.zh.driveClaimTasks)?.props?.['aria-checked'], summaryDrive: summary.config.drive }))
+resetButton.props.onClick()
+await tick()
+const resetTree = renderPanel()
+const liveAfterReset = JSON.parse((await call('GET', '/summary')).body)
+const resetRequest = [...fetched].reverse().find(item => item.url === `${API_PREFIX}/reset` && item.method === 'POST')
+const diskAfterReset = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+check('重置：POST /reset 后 drive 回到默认（enabled true / minParallel 2 / 两个子开关开），teams 与建队联动恢复默认',
+  resetRequest !== undefined &&
+  findSwitch(resetTree.tree, dictionaries.zh.driveOn)?.props?.['aria-checked'] === 'true' &&
+  findNumberField(resetTree.tree, dictionaries.zh.driveMinParallel)?.props?.value === 2 &&
+  findNumberField(resetTree.tree, dictionaries.zh.driveMinParallel)?.props?.disabled === false &&
+  findSwitch(resetTree.tree, dictionaries.zh.driveSelfRecruit)?.props?.['aria-checked'] === 'true' &&
+  findSwitch(resetTree.tree, dictionaries.zh.driveClaimTasks)?.props?.['aria-checked'] === 'true' &&
+  !collectText(resetTree.tree).join(' ').includes(dictionaries.zh.teamsSessionNote) &&
+  collectText(resetTree.tree).join(' ').includes(dictionaries.zh.planAutoTeamLocked) &&
+  findNumberField(resetTree.tree, dictionaries.zh.planMinBlocks)?.props?.value === 2,
+  JSON.stringify(diskAfterReset.drive))
+check('重置：宿主配置与 config.json 回到默认，且不残留未保存提示',
+  JSON.stringify(liveAfterReset.config.drive) === JSON.stringify({ enabled: true, minParallel: 2, selfRecruit: true, claimTasks: true }) &&
+  JSON.stringify(diskAfterReset.drive) === JSON.stringify({ enabled: true, minParallel: 2, selfRecruit: true, claimTasks: true }) &&
+  diskAfterReset.channels.teams === false &&
+  !collectText(resetTree.tree).join(' ').includes(dictionaries.zh.dirty) &&
+  findStatusNode(resetTree.tree)?.children?.join('') === dictionaries.zh['save.ok'])
+check('重置后预览 = 宿主默认策略文本（含主动性协议）', previewText(resetTree.tree) === liveAfterReset.preview && liveAfterReset.preview.includes('主动性协议') && liveAfterReset.preview.includes('并行下限 2'))
+
+Object.assign(summary, structuredClone(liveAfterReset))
+renderPanel()
+await tick()
+cur = renderPanel()
+forcedResetResponse = { ...structuredClone(liveAfterReset), writeError: 'simulated disk error' }
+findButton(cur.tree, dictionaries.zh.reset).props.onClick()
+await tick()
+const resetWarnTree = renderPanel()
+check('重置遇到写盘失败：显示警告而不是假装已落盘',
+  findStatusNode(resetWarnTree.tree)?.children?.join('') === dictionaries.zh['save.warn'] &&
+  findStatusNode(resetWarnTree.tree)?.props?.className?.includes('warn') &&
+  !findStatusNode(resetWarnTree.tree)?.props?.className?.includes('ok'),
+  JSON.stringify({ text: collectText(findStatusNode(resetWarnTree.tree) ?? {}).join(''), cls: findStatusNode(resetWarnTree.tree)?.props?.className }))
+check('交互回归渲染次数有界（固定动作数下每次动作最多一次同步重渲染）', panelRenders > 0 && panelRenders <= 40, `panelRenders=${panelRenders}`)
+await tick()
 
 // ── Onboarding entry (settings.onboarding): the host mounts it in the narrow sidebar column ──
 // This is the regression this suite exists to catch: that slot must carry a card of its own, never the panel.
